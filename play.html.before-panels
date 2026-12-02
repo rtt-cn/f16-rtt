@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>F-16 战术空战棋</title>
+    <link rel="stylesheet" href="/fonts/fonts.css">
+    <link rel="stylesheet" href="/common/client.css">
+    <link rel="stylesheet" href="play.css?v=20261011v02">
+    <script defer src="/common/client.js?v=20260829v01"></script>
+    <script defer src="data.js?v=20260829v01"></script>
+    <script defer src="modules/map-geometry.js?v=20261011v01"></script>
+    <script defer src="modules/map-renderer.js?v=20261011v01"></script>
+    <script defer src="modules/map-units.js?v=20261011v01"></script>
+    <script defer src="play.js?v=20261011v02"></script>
+</head>
+<body>
+    <header>
+        <div id="toolbar">
+            <details>
+                <summary><img src="/images/cog.svg" alt="菜单"></summary>
+                <menu></menu>
+            </details>
+        </div>
+    </header>
+
+    <!-- 地图区：只放地图本身。平台会把 main 的子元素包进 pan/zoom 容器，
+         所以操作面板必须放在 main 之外，否则会跟着地图一起缩放、并被滚出视野。 -->
+    <main data-min-zoom="0.5" data-max-zoom="2">
+        <div id="mapwrap">
+            <div id="map">
+                <div id="map_canvas" aria-live="polite"></div>
+            </div>
+        </div>
+    </main>
+
+    <aside>
+        <section id="control_panel">
+            <h2 class="panel_title">当前行动</h2>
+            <p id="development_notice">等待地图与剧本数据。</p>
+            <div id="action_panel"></div>
+        </section>
+        <section id="players_panel">
+            <div id="roles"></div>
+        </section>
+        <section id="log_panel">
+            <h2 class="panel_title">战报</h2>
+            <div id="log"></div>
+        </section>
+    </aside>
+
+    <footer id="status"></footer>
+</body>
+</html>

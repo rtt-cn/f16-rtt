@@ -1,0 +1,207 @@
+"use strict"
+
+let development_notice = null
+let status_line = null
+let action_panel = null
+let map_canvas = null
+let static_map_layout = null
+let rendered_map_key = null
+
+function normalizeMapLayout(layout) {
+    if (!Array.isArray(layout) || layout.length === 0)
+        return ["A"]
+    return layout.map((entry, index) => typeof entry === "string" ? entry : entry?.id || String.fromCharCode(65 + index))
+}
+
+// 操作面板。play.html 里已经放好了一个空的 #action_panel，
+// 优先复用它 —— 否则会再建一个同 id 的元素，出现两个面板
+// （一个渲染动作、一个空着，还会因 :empty 显示占位文字）。
+function ensureActionPanel() {
+    if (action_panel)
+        return action_panel
+    action_panel = document.getElementById("action_panel")
+    if (!action_panel) {
+        action_panel = document.createElement("div")
+        action_panel.id = "action_panel"
+        development_notice?.after(action_panel)
+    }
+    return action_panel
+}
+
+function renderMapLayout(layout) {
+    if (!map_canvas)
+        map_canvas = document.getElementById("map_canvas")
+    if (!map_canvas || typeof F16MapRenderer === "undefined")
+        return
+    const mapIds = normalizeMapLayout(layout)
+    const key = mapIds.join("|")
+    if (key === rendered_map_key)
+        return
+    const model = F16MapRenderer.renderMap(mapIds, map_canvas)
+    rendered_map_key = key
+    applyMapSize(model)
+}
+
+// 把地图的逻辑尺寸交给平台。
+//
+// 平台的 client.js 用 main.dataset.mapWidth/mapHeight 做缩放与适配计算，
+// 并暴露了全局的 update_map_size(w, h) 作为模块侧入口。
+// #map / #mapwrap 还需要显式像素尺寸（参照 paths-of-glory 的写法）：
+// #map 会被 flex 压扁，量不到尺寸时适配判定恒假，地图只能露出一角。
+function applyMapSize(model) {
+    if (!model || !Number.isFinite(model.width) || !Number.isFinite(model.height))
+        return
+    const map = document.getElementById("map")
+    const wrap = document.getElementById("mapwrap")
+    if (map) {
+        map.style.width = model.width + "px"
+        map.style.height = model.height + "px"
+    }
+    if (wrap) {
+        wrap.style.width = model.width + "px"
+        wrap.style.height = model.height + "px"
+    }
+    if (typeof update_map_size !== "function")
+        return
+
+    update_map_size(model.width, model.height)
+
+    // 地图尺寸变了就重新选一次适配方式。
+    //
+    // 为什么不能只认"首次"：模块会先用 static_view 的 mapLayout 渲染一次
+    // （可能只有 1 张图），随后收到 state 再用真实 mapLayout 重渲染
+    // （巴基斯坦/后卫行动是 A+B+C 三张，高约 2330px）。若沿用单图算出的
+    // 缩放，长图会被压到 0.28 倍，六角格编号完全看不清。
+    //
+    // 为什么需要补这一步：client.js 初始化早于地图绘制，它读到的 map_h 是 0，
+    // 自动适配判定（map_h > clientHeight）恒假，于是地图以 1:1 显示、右半边被切。
+    const fit_key = model.width + "x" + model.height
+    if (!wrap || wrap.dataset.fitted_size === fit_key)
+        return
+    wrap.dataset.fitted_size = fit_key
+
+    let saved = null
+    try {
+        const title = (typeof params !== "undefined" && params && params.title_id) ? params.title_id : "f16-rtt"
+        saved = localStorage.getItem(title + "/map-fit")
+    } catch (error) { /* 隐私模式下 localStorage 可能不可用 */ }
+    if (saved)
+        return
+
+    const scroller = document.querySelector("main")
+    if (!scroller)
+        return
+    if (model.width <= scroller.clientWidth && model.height <= scroller.clientHeight)
+        return
+
+    // 选择适配方式：
+    //   单张地图（宽高比接近可视区）-> both，整图一眼看全；
+    //   多张地图纵向叠放（如巴基斯坦/后卫行动的 A+B+C，高约 2330px）-> width，
+    //   否则整图适配会把缩放压到 0.28 倍，六角格编号根本看不清。
+    //   按宽度适配后格子仍可读，纵向滚动浏览。
+    const scale_x = scroller.clientWidth / model.width
+    const scale_y = scroller.clientHeight / model.height
+    wrap.dataset.fit = (scale_y < scale_x * 0.6) ? "width" : "both"
+    if (typeof update_zoom === "function")
+        update_zoom()
+}
+
+function on_init(scenario, options, static_view) {
+    void scenario
+    void options
+    static_map_layout = static_view?.mapLayout || null
+
+    development_notice = document.getElementById("development_notice")
+    map_canvas = document.getElementById("map_canvas")
+    status_line = document.getElementById("status")
+    ensureActionPanel()
+    renderMapLayout(static_map_layout)
+}
+
+function actionLabel(name) {
+    return ({ deploy_hex: "部署格", deploy_heading: "纸面航向", flight_state: "飞行状态",
+        movement_value: "移动力", altitude_change: "高度变化", turn_value: "转向次数",
+        move_forward: "向前移动", turn_left: "左转", turn_right: "右转",
+        finish_move: "结束移动", attack_weapon: "攻击武器", attack_target: "攻击目标",
+        skip_attack: "放弃攻击", rh_target: "发射RH", skip_rh_launch: "放弃RH发射",
+        resolve_rh: "判定RH", abort_rh_guidance: "中止RH导引", radar_target: "尝试雷达锁定",
+        clear_radar_lock: "解除雷达锁定",
+        rudder_roll_left: "左侧舵滚转", rudder_roll_right: "右侧舵滚转",
+        finish_with_immelmann: "殷麦曼回旋并结束", finish_with_split_s: "分裂S并结束",
+        fire_gun: "航炮目标", skip_gun_attack: "放弃航炮" })[name] || name
+}
+function renderActions() {
+    if (!action_panel) return
+    action_panel.replaceChildren()
+    for (const [name, values] of Object.entries(view.actions || {})) {
+        if (Array.isArray(values)) {
+            const select = document.createElement("select")
+            for (const value of values) {
+                const option = document.createElement("option"); option.value = String(value); option.textContent = String(value)
+                select.appendChild(option)
+            }
+            const button = document.createElement("button"); button.textContent = "确认" + actionLabel(name)
+            button.onclick = () => send_action(name, /^-?\d+$/.test(select.value) && name !== "deploy_hex" ? Number(select.value) : select.value)
+            action_panel.append(actionLabel(name) + "：", select, button)
+        } else {
+            const button = document.createElement("button"); button.textContent = actionLabel(name)
+            button.onclick = () => send_action(name, null); action_panel.appendChild(button)
+        }
+    }
+}
+
+function on_update() {
+    try {
+        if (typeof view === "undefined" || !view)
+            return
+
+        if (!development_notice)
+            development_notice = document.getElementById("development_notice")
+        if (!status_line)
+            status_line = document.getElementById("status")
+        renderMapLayout(view.mapLayout || static_map_layout)
+        ensureActionPanel()
+
+        if (development_notice) {
+            const aircraft = Array.isArray(view.aircraft) ? view.aircraft.map(item =>
+                item.owner + " " + (item.name?.zh || item.aircraftTypeId) +
+                "：" + (item.status || "normal") + "，航炮弹药 " + (item.ammo?.gun ?? item.gunAmmo) +
+                "，HS " + (item.ammo?.hs ?? 0)
+            ).join("；") : ""
+            development_notice.textContent = (view.prompt || "等待地图与剧本数据。") + (aircraft ? " " + aircraft : "")
+        }
+
+        if (status_line) {
+            const turn = Number.isFinite(view.turn) ? view.turn : "-"
+            const active = typeof view.active === "string" ? view.active : "None"
+            const phase = typeof view.phase === "string" ? view.phase : view.state || "-"
+            const limit = Number.isFinite(view.turnLimit) ? "/" + view.turnLimit : ""
+            const factions = view.factions ? Object.values(view.factions).join(" vs ") : ""
+            const score = view.scores ? " · 比分 " + view.scores.player1 + ":" + view.scores.player2 : ""
+            status_line.textContent = "回合 " + turn + limit + " · 阶段 " + phase + " · 当前角色 " + active +
+                (factions ? " · " + factions : "") + score + (view.victory ? " · " + view.victory : "")
+        }
+        renderActions()
+    } catch (error) {
+        if (!development_notice)
+            development_notice = document.getElementById("development_notice")
+        if (development_notice)
+            development_notice.textContent = "开发界面渲染失败：" + String(error && error.message || error)
+    }
+}
+
+function on_log(text, i) {
+    void i
+    const row = document.createElement("div")
+    row.textContent = String(text)
+    return row
+}
+
+function on_prompt(text) {
+    return text
+}
+
+function on_reply(q, params) {
+    void q
+    void params
+}

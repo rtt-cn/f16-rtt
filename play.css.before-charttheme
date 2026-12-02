@@ -1,0 +1,3656 @@
+/* ===== F-16 战隼 — 对局界面样式 ===== */
+/*
+ * 结构（沿用平台 /common/client.css 的约定，与 empire-of-the-sun、
+ * paths-of-glory 一致）：
+ *   header  #toolbar  模块按钮（三个展示区面板开关）
+ *           #prompt   提示文字（平台自建，走 on_prompt）
+ *           #actions  操作按钮（平台自建，本模块填充）
+ *   aside   #roles    角色卡（平台填充）
+ *           #turn_info 回合进度（本模块填充）
+ *           #log      战报（平台填充）
+ *   main    地图 + 算子
+ *   footer  #status   状态条
+ */
+
+:root {
+    --f16-bg:        #e9eef2;
+    --f16-panel:     #ffffff;
+    --f16-border:    #c2cdd6;
+    --f16-border-lo: #e2e9ee;
+    --f16-text:      #1b2733;
+    --f16-text-dim:  #5c6b78;
+    --f16-accent:    #2b6cb0;
+    --f16-blue:      #2f6fb5;
+    --f16-red:       #c0392b;
+    --f16-status-bg: #2c3e50;
+    --f16-status-fg: #e8eef3;
+    --f16-font: "Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    --f16-mono: "Cascadia Mono", "Consolas", "SFMono-Regular", monospace;
+}
+
+/* ---------- 底色：平台默认 html 是纯黑，模块必须自己铺满 ---------- */
+html {
+    background-color: var(--f16-bg);
+}
+
+/* ★ 这里**不设** color。
+   body 是所有平台公共元素（顶栏 details 下拉菜单、#replay_panel 等）的继承源，
+   在这儿写 color 会让平台的白色下拉菜单变成"浅字白底"，直接看不见。
+   本模块自己的文字颜色在下面按容器逐个给。 */
+body {
+    background-color: var(--f16-bg);
+    font-family: var(--f16-font);
+}
+
+/* ---------- 布局 ----------
+   平台默认是 2 列 3 行。本模块多了两样东西，必须显式重排：
+     左列  竖直高度表（规则 5.2 的高度表本来就是竖的 0-37 层）
+     第 2 行 操作面板（常驻，游戏的核心交互区）
+   不重排的话元素会落到隐式轨道上，布局整个错位。 */
+body {
+    /* 高度表改成悬浮面板，不再占网格列 —— 地图拿回整宽 */
+    /* 行数必须回到 3：平台给 #replay_panel 定的是 grid-row: 3（右下角），
+       本模块多插一行会把它挤到侧边栏那一格上 —— 看起来就是"回看按钮压在侧边栏上"。 */
+    grid-template-columns: minmax(0, 1fr) 328px;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    /* 三列时代的残留显式覆盖掉，否则 main/aside 会被挤到隐式列 */
+    grid-template-areas: none;
+}
+
+#altitude_strip {
+    grid-column: auto;
+    grid-row: auto;
+}
+
+main {
+    grid-column: 1;
+    grid-row: 2;
+    overflow: auto;
+    /* 空战地图 = 飞机下方的天空。这里的纯色只是 #map 之外的兜底，
+       真正的渐变与云层铺在 #map 上（#map 与地图同尺寸，渐变才能贯穿三张图）。 */
+    background-color: #a8cbe4;
+    padding: 16px;
+}
+
+aside {
+    grid-column: 2;
+    grid-row: 2;
+    width: 328px;
+    background: var(--f16-panel);
+    border-left: 1px solid var(--f16-border);
+    overflow: hidden;
+}
+
+footer#status {
+    position: static;
+    grid-column: 1;
+    grid-row: 3;
+    background: var(--f16-status-bg);
+    color: var(--f16-status-fg);
+    border-top: 1px solid #1b2836;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-family: var(--f16-mono);
+    letter-spacing: .02em;
+    pointer-events: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* ---------- 工具栏：三个展示区面板开关，与齿轮并列 ---------- */
+/* 平台已给 #toolbar button 定好 44px 方块与 hover/active 底色，
+   这里只补"当前展开"的高亮。 */
+#toolbar .panel_btn.active {
+    background-color: #0004;
+    box-shadow: inset 0 -3px 0 var(--f16-accent);
+}
+
+/* ---------- 操作按钮（header 的 #actions）---------- */
+#actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-right: 8px;
+}
+
+#actions select {
+    height: 28px;
+    padding: 0 4px;
+    font: 13px/1 var(--f16-mono);
+    color: var(--f16-text);
+    background: #fff;
+    border: 1px solid #9aa8b4;
+    border-radius: 4px;
+}
+
+#actions button {
+    height: 28px;
+    padding: 0 12px;
+    font: 600 13px/1 var(--f16-font);
+    color: #fff;
+    background: var(--f16-accent);
+    border: 1px solid #24598f;
+    border-radius: 4px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+#actions button:hover { background: #3579c2; }
+#actions button:active { background: #24598f; }
+
+#actions .actions_empty {
+    font: 14px/1 var(--f16-font);
+    color: #7d8b96;
+}
+
+/* ---------- 展示区面板浮层 ---------- */
+/* 三个页签共用一个浮层，贴在 header 下方，不占网格行。 */
+#panel_dropdown {
+    position: fixed;
+    top: 45px;
+    left: 0;
+    right: 328px;
+    z-index: 490;
+    background: #ffffff;
+    border-bottom: 1px solid var(--f16-border);
+    box-shadow: 0 4px 12px rgba(18, 38, 58, .18);
+}
+
+#panel_body {
+    padding: 8px 12px 10px;
+    max-height: 30vh;
+    overflow: auto;
+}
+
+.panel_page { display: none; }
+.panel_page.active { display: block; }
+
+.panel_empty {
+    color: #9aa8b4;
+    font-size: 14px;
+}
+
+/* ---- 飞机面板 ---- */
+.ac_group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 0;
+}
+
+.ac_side {
+    flex: 0 0 auto;
+    width: 20px;
+    font: 700 14px/1 var(--f16-font);
+    text-align: center;
+}
+
+.ac_group.side-blue .ac_side { color: var(--f16-blue); }
+.ac_group.side-red  .ac_side { color: var(--f16-red); }
+
+.ac_chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    font: 14px/1.2 var(--f16-font);
+    color: var(--f16-text);
+    background: #f5f8fa;
+    border: 1px solid var(--f16-border-lo);
+    border-left-width: 3px;
+    border-radius: 4px;
+    white-space: nowrap;
+}
+
+.ac_chip.side-blue { border-left-color: var(--f16-blue); }
+.ac_chip.side-red  { border-left-color: var(--f16-red); }
+
+.ac_chip.current {
+    background: #eaf3ff;
+    box-shadow: inset 0 0 0 1px #9cc4e8;
+}
+
+.ac_chip.gone { opacity: .45; text-decoration: line-through; }
+.ac_chip.damaged .ac_state { color: var(--f16-red); font-weight: 700; }
+
+.ac_no {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    font: 700 13px/1 var(--f16-font);
+    color: #fff;
+    border-radius: 50%;
+}
+
+.ac_chip.side-blue .ac_no { background: var(--f16-blue); }
+.ac_chip.side-red  .ac_no { background: var(--f16-red); }
+
+.ac_name { font-weight: 600; }
+
+.ac_hex, .ac_alt, .ac_hdg, .ac_state {
+    font: 13px/1 var(--f16-mono);
+    color: var(--f16-text-dim);
+}
+
+.ac_state { color: #6b7a87; }
+
+/* ---- 高度面板（高度表 0-37） ---- */
+.alt_scale {
+    display: flex;
+    align-items: stretch;
+    gap: 1px;
+    padding: 2px 0;
+}
+
+.alt_cell {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 14px;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: center;
+    background: #f2f7fa;
+    border-top: 1px solid #e2ebf2;
+    border-radius: 2px;
+}
+
+.alt_cell.labeled { background: #e8f0f6; }
+
+.alt_cell.has_marks {
+    background: #fff8e6;
+    box-shadow: inset 0 0 0 1px #e8d08a;
+}
+
+.alt_marks {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 1px;
+    min-height: 17px;
+    padding-top: 2px;
+}
+
+.alt_mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 2px;
+    font: 700 12px/1 var(--f16-font);
+    font-style: normal;
+    color: #fff;
+    border-radius: 3px;
+}
+
+.alt_mark.side-blue { background: var(--f16-blue); }
+.alt_mark.side-red  { background: var(--f16-red); }
+.alt_mark.current { box-shadow: 0 0 0 2px #ffd75e; }
+
+.alt_num {
+    font: 12px/1 var(--f16-mono);
+    color: #7d8b96;
+    padding-bottom: 2px;
+}
+
+.alt_cell.labeled .alt_num { color: #46545f; font-weight: 700; }
+
+/* ---- 操作面板（武装位置表） ---- */
+.am_block {
+    display: inline-block;
+    vertical-align: top;
+    margin-right: 18px;
+    padding: 4px 8px 6px;
+    background: #f8fbfd;
+    border: 1px solid var(--f16-border-lo);
+    border-radius: 5px;
+}
+
+.am_block.side-blue { border-top: 2px solid var(--f16-blue); }
+.am_block.side-red  { border-top: 2px solid var(--f16-red); }
+
+.am_head, .am_row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 0;
+}
+
+.am_head {
+    font: 700 13px/1 var(--f16-font);
+    color: var(--f16-text-dim);
+    letter-spacing: .04em;
+    border-bottom: 1px solid var(--f16-border-lo);
+    padding-bottom: 4px;
+    margin-bottom: 2px;
+}
+
+.am_row.current {
+    background: #eaf3ff;
+    border-radius: 3px;
+    box-shadow: inset 0 0 0 1px #9cc4e8;
+}
+
+.am_row.gone { opacity: .45; }
+
+.am_no {
+    flex: 0 0 auto;
+    min-width: 22px;
+    text-align: center;
+    font: 700 13px/1 var(--f16-font);
+}
+
+.am_no.side-blue { color: var(--f16-blue); }
+.am_no.side-red  { color: var(--f16-red); }
+
+.am_name {
+    flex: 1 1 auto;
+    min-width: 62px;
+    font: 13px/1.2 var(--f16-mono);
+    color: var(--f16-text);
+}
+
+.am_box {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 20px;
+    font: 700 14px/1 var(--f16-mono);
+    color: #fff;
+    border-radius: 3px;
+}
+
+.am_box.gun { background: #4a6572; }
+.am_box.hs  { background: #b06a2c; }
+.am_box.rh  { background: #5a4a8a; }
+.am_box.empty { background: #eef2f5; color: #b3bec7; }
+
+/* ==================== 地图 ==================== */
+#pan_zoom_wrap,
+#pan_zoom_main {
+    height: auto !important;
+    min-height: 100%;
+}
+
+#mapwrap {
+    position: relative;
+    margin: 0 auto;
+    min-height: 0;
+    background: transparent;
+}
+
+/* 尺寸由 play.js 写入，必须与 SVG 的 viewBox 完全一致，
+   所以这里不加 padding —— 视觉留白交给 main。 */
+#mapwrap #map {
+    position: static;
+    margin: 0;
+    padding: 0;
+    transform-origin: 0 0;
+    /* 天空：蓝色渐变打底（贯穿整幅地图，三张图连续不断），云层平铺叠在上面。
+       顺序有讲究 —— 先写云层、后写渐变，CSS 里第一个是最上层。 */
+    background-color: #a8cbe4;
+    background-image:
+        url("images/sky/clouds.png"),
+        linear-gradient(180deg, #7fb2d9 0%, #9cc4e0 45%, #cfe3f2 100%);
+    background-repeat: repeat, no-repeat;
+    background-size: 640px 640px, 100% 100%;
+}
+
+#map_canvas {
+    width: max-content;
+}
+
+/* 底色必须透明 —— 不透明的底色会把 #map 的天空完全盖住，
+   格面就算设了半透明也看不到蓝色。 */
+.hex-map {
+    display: block;
+    max-width: none;
+    background: transparent;
+}
+
+/* ---------- 地图配色 ---------- */
+/* 底图矩形留空，天空由 #map 的 CSS 背景提供 */
+.map-background { fill: transparent; }
+
+.hex-shape,
+.unnumbered-half {
+    stroke: #7c8b96;
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
+}
+
+/* 格面半透明 —— 不透明的纯色会完全盖住天空。
+   奇偶列保留明暗差，用来区分相邻格。 */
+.column-odd  .hex-shape { fill: rgba(255, 255, 255, .30); }
+.column-even .hex-shape { fill: rgba(255, 255, 255, .14); }
+
+.unnumbered-half {
+    fill: rgba(255, 255, 255, .16);
+    stroke: rgba(255, 255, 255, .55);
+    stroke-dasharray: 3 3;
+}
+
+/* 格号叠在天空与云层上，用深色字 + 白色描边保证任何底色下都读得清 */
+.hex-label {
+    fill: #16212b;
+    font: 600 8px/1 var(--f16-mono);
+    text-anchor: middle;
+    dominant-baseline: central;
+    paint-order: stroke;
+    stroke: rgba(255, 255, 255, .92);
+    stroke-width: 2.2px;
+    stroke-linejoin: round;
+    pointer-events: none;
+    user-select: none;
+}
+
+/* MAP A/B/C 的水印。
+   画在格网**底下**（DOM 上排在 numbered-grid 之前），
+   字号很大、透明度很低 —— 一眼知道这是哪张图，又不会和格号抢注意力。 */
+.map-label {
+    fill: rgba(20, 56, 79, .16);
+    font: 900 120px/1 var(--f16-font);
+    text-anchor: middle;
+    dominant-baseline: central;
+    letter-spacing: 6px;
+    pointer-events: none;
+    user-select: none;
+}
+
+.map-boundary {
+    fill: none;
+    stroke: rgba(20, 45, 66, .55);
+    stroke-width: 3;
+    vector-effect: non-scaling-stroke;
+    pointer-events: none;
+}
+
+/* 三张图之间的接缝。原来是粗橙色虚线，把一整块棋盘切成了三块面板；
+   实际游戏里三张图是拼在一起当一张棋盘用的，所以线要细、要淡，
+   只起"这里换图了"的提示作用。 */
+.map-seam {
+    stroke: rgba(20, 45, 66, .38);
+    stroke-width: 1;
+    stroke-dasharray: 6 5;
+    vector-effect: non-scaling-stroke;
+    pointer-events: none;
+}
+
+/* ---------- 指北针 ---------- */
+.map-compass {
+    opacity: .82;
+    pointer-events: none;
+}
+
+/* ==================== 飞机算子 ==================== */
+/* 结构见 modules/map-units.js：
+   底板(阵营色) + 机体剪影(染色,按朝向旋转) + 编号徽章 + 高度 + 机型名 + 战损角标 */
+
+.unit-base { stroke-linejoin: round; }
+.unit-art { pointer-events: none; }
+
+.unit-badge {
+    stroke: rgba(255, 255, 255, .9);
+    stroke-width: 1.2;
+}
+
+.unit-number {
+    fill: #ffffff;
+    font: 700 8px/1 var(--f16-font);
+    text-anchor: middle;
+    dominant-baseline: central;
+    pointer-events: none;
+    user-select: none;
+}
+
+/* 机型名：算子最下面的深色色带 + 白字。
+   40px 的算子上只有 6px，但地图可放大到 2 倍，放大后能看清。 */
+.unit-type {
+    fill: #ffffff;
+    font: 700 6.5px/1 var(--f16-mono);
+    text-anchor: middle;
+    dominant-baseline: central;
+    letter-spacing: -.2px;
+    pointer-events: none;
+    user-select: none;
+}
+
+.unit-type-bar {
+    pointer-events: none;
+}
+
+.unit-altitude {
+    fill: #101a22;
+    font: 700 9px/1 var(--f16-mono);
+    text-anchor: middle;
+    paint-order: stroke;
+    stroke: rgba(255, 255, 255, .95);
+    stroke-width: 2.6px;
+    stroke-linejoin: round;
+    pointer-events: none;
+    user-select: none;
+}
+
+.unit-damage { pointer-events: none; }
+
+/* 当前行动的飞机：加粗描边 + 白色光晕 */
+.unit.selected .unit-base {
+    stroke-width: 3.2;
+    filter: drop-shadow(0 0 3px rgba(255, 255, 255, .95));
+}
+
+/* 本回合已行动过：压暗 */
+.unit.spent { opacity: .5; }
+
+/* 受损：虚线边框 */
+.unit.damaged .unit-base { stroke-dasharray: 4 2.5; }
+
+/* 同格堆叠：错开后描边细一点，白色外描边让它们互相分离 */
+.unit.stacked .unit-base {
+    stroke-width: 1.6;
+    paint-order: stroke;
+    filter: drop-shadow(0 0 1.5px rgba(255, 255, 255, .95));
+}
+
+.unit.stacked .unit-number { font-size: 7px; }
+.unit.stacked .unit-type { font-size: 5px; }
+
+/* ==================== 侧边栏 ==================== */
+/* 三段结构由 client.css 的 aside 网格定义：#roles / #turn_info / #log */
+
+#roles {
+    padding: 6px 10px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+#roles .role {
+    grid-template-columns: 1fr auto;
+    padding: 4px 6px 4px 8px;
+    border: 1px solid var(--f16-border-lo);
+    border-left-width: 4px;
+    border-radius: 4px;
+    background: #fbfdfe;
+    font-size: 15px;
+    line-height: 1.45;
+}
+
+#roles .role.active {
+    background: #eaf3ff;
+    box-shadow: inset 0 0 0 1px #b9d6f2;
+}
+
+#roles .role_user {
+    font-size: 13px;
+    color: var(--f16-text-dim);
+}
+
+#roles .role_user a { color: inherit; }
+
+/* Blue / Red 用左侧色条区分，不依赖美术素材 */
+#role_Blue { border-left-color: var(--f16-blue); }
+#role_Red  { border-left-color: var(--f16-red); }
+#role_Blue .role_name span { color: #1d4e80; font-weight: 600; }
+#role_Red  .role_name span { color: #8e2b20; font-weight: 600; }
+
+/* ---------- 回合进度 ---------- */
+#turn_info {
+    padding: 8px 10px 10px;
+    border-top: 1px solid var(--f16-border-lo);
+    border-bottom: 1px solid var(--f16-border-lo);
+    background: #f7fafc;
+}
+
+.turn_bar {
+    height: 8px;
+    background: #e2e9ee;
+    border-radius: 4px;
+    overflow: hidden;
+    margin-bottom: 6px;
+}
+
+.turn_bar i {
+    display: block;
+    height: 100%;
+    background: linear-gradient(90deg, var(--f16-blue), #4a90d9);
+    border-radius: 4px;
+}
+
+.turn_line {
+    display: flex;
+    gap: 8px;
+    font: 14px/1.7 var(--f16-font);
+}
+
+.turn_k {
+    flex: 0 0 34px;
+    color: #8a98a4;
+}
+
+.turn_v {
+    flex: 1 1 auto;
+    color: var(--f16-text);
+    font-family: var(--f16-mono);
+    font-size: 13.5px;
+}
+
+.turn_v.side-blue { color: var(--f16-blue); font-weight: 700; }
+.turn_v.side-red  { color: var(--f16-red); font-weight: 700; }
+
+.turn_line.victory {
+    margin-top: 4px;
+    padding: 3px 6px;
+    color: #7a5c00;
+    background: #fff8e6;
+    border: 1px solid #e8d08a;
+    border-radius: 4px;
+    font-size: 14px;
+}
+
+/* 双方单位一览 */
+.ti_list {
+    margin-top: 7px;
+    border-top: 1px solid var(--f16-border-lo);
+    padding-top: 4px;
+}
+
+.ti_unit {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 4px;
+    font: 13px/1.5 var(--f16-mono);
+    border-left: 3px solid transparent;
+}
+
+.ti_unit.side-blue { border-left-color: var(--f16-blue); }
+.ti_unit.side-red  { border-left-color: var(--f16-red); }
+
+.ti_unit.current {
+    background: #eaf3ff;
+    border-radius: 3px;
+    box-shadow: inset 0 0 0 1px #9cc4e8;
+}
+
+.ti_unit.gone { opacity: .45; text-decoration: line-through; }
+
+.ti_no {
+    flex: 0 0 auto;
+    min-width: 24px;
+    font-weight: 700;
+}
+
+.ti_unit.side-blue .ti_no { color: var(--f16-blue); }
+.ti_unit.side-red  .ti_no { color: var(--f16-red); }
+
+.ti_name { flex: 1 1 auto; color: var(--f16-text); }
+.ti_hex  { flex: 0 0 auto; color: var(--f16-text-dim); }
+.ti_alt  { flex: 0 0 auto; min-width: 20px; text-align: right; color: #46545f; }
+.ti_hdg  { flex: 0 0 auto; min-width: 14px; text-align: right; color: #8a98a4; }
+
+/* ---------- 战报 ---------- */
+#log {
+    padding: 6px 10px 12px;
+    font-size: 14px;
+    line-height: 1.6;
+    font-family: var(--f16-font);
+    scrollbar-color: #b6c2cc transparent;
+}
+
+#log > * {
+    padding: 3px 2px;
+    border-bottom: 1px dotted #edf2f5;
+    word-break: break-word;
+}
+
+#log > *:last-child { border-bottom: none; }
+
+/* ---------- 窄屏 ---------- */
+@media (max-width: 900px) {
+    body {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto auto minmax(0, 1fr) auto;
+    }
+
+    main { grid-column: 1; grid-row: 2; padding: 8px; }
+
+    aside {
+        width: 100%;
+        grid-column: 1;
+        grid-row: 3;
+        max-height: 40vh;
+        border-left: none;
+        border-top: 1px solid var(--f16-border);
+        /* 不在这里让宽度：aside 是 width:100% + 默认 content-box，
+           加 padding-left 会把它撑到 100%+92px，右侧被切。
+           窄屏下改由 JS 让高度表的底边停在 main 底部（见 renderAltitudeStrip），
+           高度表本来就只是地图的高度标尺，不该盖住侧边栏。 */
+    }
+
+    /* 展示区浮层在窄屏铺满，不再给侧边栏留位置 */
+    #panel_dropdown {
+        right: 0;
+        left: 0;
+    }
+
+    /* 顶栏按钮在窄屏允许换行，避免被挤出屏幕 */
+    header {
+        flex-wrap: wrap;
+    }
+
+    #toolbar {
+        flex-wrap: wrap;
+    }
+
+    footer#status { grid-row: 4; white-space: normal; }
+
+    #panel_dropdown { right: 0; }
+
+    /* 窄屏时高度表默认收起，别挡地图 */
+    #altitude_strip { width: 76px; left: 6px; top: 50px; bottom: 40px; }
+}
+
+
+/* ==================== 操作面板（常驻，核心交互） ==================== */
+/* 玩家每一步都从这里点。动作由服务器下发（view.actions）：
+   取值少的铺成一排按钮一点即发，取值多的（部署格可能几百个）用下拉 + 确认。 */
+
+#action_bar {
+    /* 可拖动悬浮窗。原来它占网格第 2 行、被内容撑到 169~253px 高，
+       地图只剩 390px 上下 —— 用户说"太扁"就是这个原因。
+       现在地图拿回整高，面板按需悬在地图上；位置由 JS 记在 localStorage。 */
+    position: fixed;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    left: 12px;
+    bottom: 46px;
+    width: 880px;
+    max-width: calc(100vw - 356px);
+    max-height: 62vh;
+    padding: 0 10px 8px;
+    overflow: auto;
+    z-index: 410;
+    background: linear-gradient(180deg, #1a2733 0%, #131d27 100%);
+    border: 1px solid var(--f16-border);
+    border-radius: 8px;
+    box-shadow: 0 14px 40px rgba(0, 0, 0, .62);
+}
+
+#action_bar[hidden] {
+    display: none;
+}
+
+.ab_head {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    /* 这一行是拖动条：整行可抓，右侧留出收起按钮的位置 */
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    margin: 0 -10px 2px;
+    padding: 6px 10px 5px 26px;
+    background: linear-gradient(180deg, #223442 0%, #1a2733 100%);
+    border-bottom: 1px solid var(--f16-border);
+    border-radius: 7px 7px 0 0;
+    cursor: grab;
+    user-select: none;
+    touch-action: none;
+}
+
+.ab_head.dragging { cursor: grabbing; }
+
+/* 拖动提示：靠左的三条短横 */
+.ab_head::before {
+    content: "";
+    position: absolute;
+    left: 9px;
+    top: 50%;
+    width: 9px;
+    height: 11px;
+    margin-top: -5.5px;
+    background-image: linear-gradient(#7f96a8 0 1.5px, transparent 1.5px 4.5px,
+        #7f96a8 4.5px 6px, transparent 6px 9px, #7f96a8 9px 10.5px);
+    opacity: .8;
+}
+
+.ab_head:hover::before { opacity: 1; }
+
+/* 收起按钮 */
+.ab_collapse {
+    flex: 0 0 auto;
+    width: 20px;
+    height: 18px;
+    margin-left: auto;
+    padding: 0;
+    font: 700 12px/1 var(--f16-mono);
+    color: var(--f16-text-dim);
+    background: transparent;
+    border: 1px solid var(--f16-border);
+    border-radius: 3px;
+    cursor: pointer;
+}
+
+.ab_collapse:hover { color: var(--f16-text); border-color: var(--f16-accent); }
+
+#action_bar.collapsed .ab_controls,
+#action_bar.collapsed .ab_perf { display: none; }
+
+#action_bar.collapsed { width: auto; min-width: 260px; }
+
+/* 恢复条：收起后只留标题行里这个按钮 */
+.ab_restore {
+    position: fixed;
+    right: 14px;
+    bottom: 46px;
+    z-index: 411;
+    padding: 6px 12px;
+    font: 700 13px/1 var(--f16-font);
+    color: #0d1621;
+    background: var(--f16-amber);
+    border: 1px solid #8a6500;
+    border-radius: 6px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .5);
+    cursor: pointer;
+}
+
+.ab_restore[hidden] { display: none; }
+
+.ab_title {
+    flex: 0 0 auto;
+    font: 700 13px/1 var(--f16-font);
+    color: var(--f16-accent);
+    letter-spacing: .14em;
+}
+
+.ab_prompt {
+    flex: 1 1 auto;
+    font: 15px/1.35 var(--f16-font);
+    color: var(--f16-text);
+}
+
+.ab_controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 20px;
+}
+
+.ab_group {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+/* 带 5x5 网格的组独占一整行；网格在上、图例在下。
+   图例原来跟网格并排，把 5 列挤到每格 88px，文字全被裁。 */
+.ab_group:has(.fs_grid) {
+    flex: 1 1 100%;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 5px;
+}
+
+.ab_cap {
+    font: 13px/1 var(--f16-font);
+    color: var(--f16-text-dim);
+    white-space: nowrap;
+}
+
+.ab_choice {
+    padding: 5px 13px;
+    font: 700 14px/1 var(--f16-mono);
+    color: #0d2a45;
+    background: #e4eef7;
+    border: 2px solid;
+    border-color: #ffffff #8fa9bf #8fa9bf #ffffff;
+    outline: 1px solid #7d95aa;
+    border-radius: 2px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.ab_choice:hover {
+    background: #d2e5f5;
+}
+
+.ab_choice:active {
+    background: #bcd8ef;
+    border-color: #8fa9bf #ffffff #ffffff #8fa9bf;
+    padding: 6px 12px 4px 14px;
+}
+
+.ab_action,
+.ab_confirm {
+    padding: 6px 17px;
+    font: 700 15px/1 var(--f16-font);
+    color: #fff;
+    background: var(--f16-accent);
+    border: 2px solid;
+    border-color: #6ba6dd #1d4a78 #1d4a78 #6ba6dd;
+    outline: 1px solid #17395c;
+    border-radius: 2px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.ab_action:hover,
+.ab_confirm:hover { background: #3579c2; }
+
+.ab_action:active,
+.ab_confirm:active {
+    background: #24598f;
+    border-color: #1d4a78 #6ba6dd #6ba6dd #1d4a78;
+    padding: 7px 16px 5px 18px;
+}
+
+/* 飞行状态表 5x5：行 = 升降，列 = 左右。只有服务器下发的格可点。 */
+.fs_grid {
+    /* 铺满操作栏宽度。之前网格按内容收缩，5 列只占一小块，
+       格子被挤成两行、每格 38px 高，把地图压掉 60px。 */
+    display: grid;
+    /* 每格定宽 168px 并整体居中。铺满 1156px 时每格 228px 而内容只有 110px，
+       横向一半是空白，反而显得松散。 */
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 4px;
+    padding: 0;
+    background: #eef4f9;
+    border: 1px solid #b9cbd9;
+    border-radius: 5px;
+}
+
+/* 飞行状态格 = 真按钮。借用平台 button 的浮雕做法：
+   边框 white / darkgray 组合成凸起，反转即按下。
+   数字加粗放大 —— 这是玩家真正要看的东西。 */
+.fs_cell {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-width: 0;
+    padding: 6px 7px;
+    font: 700 14px/1.15 var(--f16-font);
+    white-space: nowrap;
+    overflow: hidden;
+    color: #7d8b96;
+    background: #eef2f5;
+    border: 2px solid;
+    border-color: #ffffff #b3bfc8 #b3bfc8 #ffffff;
+    outline: 1px solid #9aa8b4;
+    border-radius: 2px;
+    cursor: default;
+}
+
+.fs_cell i {
+    font-style: normal;
+    font-weight: 700;
+    font-size: 12.5px;
+    line-height: 1.15;
+    color: inherit;
+    white-space: nowrap;
+}
+
+.fs_cell.selectable {
+    color: #0d2a45;
+    background: #dcebf8;
+    border-color: #ffffff #6f93b5 #6f93b5 #ffffff;
+    outline-color: #2b6cb0;
+    cursor: pointer;
+}
+
+.fs_cell.selectable:hover {
+    background: #cbe2f6;
+    outline-width: 2px;
+}
+
+/* 按下：浮雕反转 + 内容右下移，和平台 button:active 一致 */
+.fs_cell.selectable:active {
+    background: #b7d5ef;
+    border-color: #6f93b5 #ffffff #ffffff #6f93b5;
+    padding: 7px 8px 5px 10px;
+}
+
+.fs_cell:disabled {
+    opacity: .5;
+    background: #f2f4f6;
+    border-color: #ffffff #ccd4da #ccd4da #ffffff;
+    outline-color: #ccd4da;
+}
+
+#action_bar select {
+    height: 26px;
+    padding: 0 6px;
+    font: 14px/1 var(--f16-mono);
+    color: var(--f16-text);
+    background: #fff;
+    border: 1px solid #b9cbd9;
+    border-radius: 4px;
+}
+
+/* ==================== 竖直高度表 ==================== */
+/* 规则 5.2 的高度表：0-37 层，竖排。放侧边栏左边那一列。
+   部署阶段服务器下发 deploy_altitude 时，点某一层直接选该高度。 */
+
+#altitude_strip {
+    grid-column: 1;
+    /* 任何窗口高度下都不出滚动条：行用 flex 压缩，超出的直接裁掉 */
+    overflow: hidden;
+    /* 跨操作栏行 + 地图行。操作栏的左边一块本来就是空的，
+       借给高度表后 38 层的行高从 11.5px 提到约 17px，
+       徽章才立得起来。 */
+    grid-row: 2 / 4;
+    display: flex;
+    flex-direction: column;
+    /* 宽度随列数变：1 列 59px，2 列 122px（每列 19 行，行高翻倍） */
+    width: 59px;
+    background: #f7fafc;
+    border-right: 1px solid var(--f16-border);
+    overflow-y: auto;
+    scrollbar-width: thin;
+}
+
+.as_title {
+    flex: 0 0 auto;
+    padding: 3px 0 4px;
+    font: 700 13px/1 var(--f16-font);
+    color: var(--f16-text-dim);
+    text-align: center;
+    letter-spacing: .1em;
+    background: #eef3f7;
+    border-bottom: 1px solid var(--f16-border-lo);
+}
+
+.as_body {
+    flex: 1 1 auto;
+    display: flex;
+    gap: 1px;
+    min-height: 0;
+}
+
+.as_col {
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+/* 2 列模式：宽度加倍，每列 19 行，行高翻倍 -> 算子能做得更大 */
+#altitude_strip.cols2 {
+    width: 122px;
+}
+
+.as_row {
+    /* box-sizing + min-height:0 是关键：38 行必须永远压得进容器，
+       否则操作栏一高（如 5x5 飞行状态网格）高度表就会溢出、下面几层看不到。 */
+    flex: 1 1 0;
+    min-height: 0;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 0 1px 0 0;
+    border-bottom: 1px solid #eef3f7;
+    overflow: hidden;
+}
+
+/* 左侧一条连续竖线，把 38 行串成"尺子"，读高度时不会看成散落的空白 */
+.as_num {
+    border-left: 3px solid transparent;
+}
+
+.as_row.labeled .as_num {
+    border-left-color: #7d8b96;
+}
+
+.as_row.pickable .as_num {
+    border-left-color: var(--f16-accent);
+}
+
+.as_row:nth-child(odd) { background: #f2f7fa; }
+.as_row.labeled {
+    background: #e4edf4;
+    border-top: 1px solid #cdd9e2;
+}
+.as_row.has_marks {
+    background: #fff4d6;
+    box-shadow: inset 0 0 0 1px #e8c97a;
+}
+
+.as_row.pickable {
+    cursor: pointer;
+    background: #e4f1ff;
+}
+
+.as_row.pickable:hover {
+    background: #c9e3ff;
+    box-shadow: inset 0 0 0 1px var(--f16-accent);
+}
+
+.as_num {
+    /* 收窄到 12px，但字号从 9px 提到 10px 并加粗 ——
+       原来 15px 宽配 9px 字，横向全是空白。 */
+    flex: 0 0 17px;
+    font: 700 13px/1 var(--f16-mono);
+    color: #8a98a4;
+    text-align: right;
+    line-height: 1;
+}
+
+.as_row.labeled .as_num {
+    color: #46545f;
+    font-weight: 700;
+}
+
+.as_marks {
+    /* 徽章是这一列的主角，让它吃满数字列右边的全部宽度。
+       1-2 架时每枚约 15px；同层 4 架时自动压缩（flex-shrink），
+       不会换行、也不会溢出。 */
+    flex: 1 1 auto;
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 1px;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.as_mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    /* 算子吃满行的宽和高，这是高度表上最该看清的东西 */
+    flex: 1 1 auto;
+    min-width: 0;
+    height: calc(100% - 3px);
+    max-height: 18px;
+    padding: 0 3px;
+    font: 700 13px/1 var(--f16-font);
+    border: 1px solid rgba(0, 0, 0, .35);
+    font-style: normal;
+    color: #fff;
+    border-radius: 2px;
+    overflow: hidden;
+}
+
+.as_mark.side-blue { background: var(--f16-blue); }
+.as_mark.side-red  { background: var(--f16-red); }
+.as_mark.current { box-shadow: 0 0 0 2px #ffd75e; }
+
+/* ---------- 面板浮层位置跟随新列宽 ---------- */
+#panel_dropdown {
+    right: 328px;
+}
+
+
+
+/* ==================== 航迹 ==================== */
+/* 每架飞机保留最近两次移动的路径。上一次虚线淡色，最近一次实线亮色。 */
+
+.trail-layer {
+    pointer-events: none;
+}
+
+.trail {
+    fill: none;
+    stroke-width: 3.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+    opacity: 1;
+}
+
+.trail.older {
+    stroke-width: 2.6;
+    stroke-dasharray: 6 4;
+    opacity: .8;
+}
+
+/* 浅色光晕：垫在本色线下面，让航迹在亮云和暗格上都看得见 */
+.trail_halo {
+    fill: none;
+    stroke: rgba(255, 255, 255, .92);
+    stroke-width: 6.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+    opacity: 1;
+}
+
+.trail_halo.older {
+    stroke-width: 5;
+    stroke-dasharray: 6 4;
+    opacity: .75;
+}
+
+.trail.side-blue { stroke: #1b4f86; }
+.trail.side-red  { stroke: #96261a; }
+
+.trail_dot.side-blue { fill: #1b4f86; stroke: #fff; stroke-width: 2; }
+.trail_dot.side-red  { fill: #96261a; stroke: #fff; stroke-width: 2; }
+
+/* ==================== 战报分栏 ==================== */
+/* 服务器把"一次移动"的汇总行以 [move] 开头，前端渲染成分栏标题。
+   分隔线样式借用平台 #chat_text .date 的做法。 */
+
+#log > .log_move {
+    margin: 8px 0 4px;
+    padding: 5px 8px;
+    font: 700 13px/1.4 var(--f16-font);
+    color: #23405a;
+    text-align: center;
+    background: #eef4f9;
+    border-top: 1px solid #c2cdd6;
+    border-bottom: 1px solid #c2cdd6;
+    border-radius: 3px;
+}
+
+#log > .log_move:first-child {
+    margin-top: 0;
+}
+
+/* ==================== 工具栏开关按钮 ==================== */
+/* 平台已给 #toolbar button 定好 44px 方块与 hover/active 底色。
+   这里给"已开启"状态一个持续可见的标记。 */
+#toolbar .toggle_btn.active {
+    background-color: #0003;
+    box-shadow: inset 0 -3px 0 #4a90d9;
+}
+
+/* ==================== 高度表：可收起 + 美工 ==================== */
+#altitude_strip.hidden {
+    display: none;
+}
+
+/* 高度表自身定宽见主规则；收起时 display:none，auto 列自动塌成 0 */
+
+
+/* ==================== 操作面板：性能卡条 ==================== */
+/* 规则 6.0：飞行状态决定「移动力 / 高度变化 / 回旋次数」。
+   这三项必须直接标在操作面板上，玩家不用去翻性能卡。 */
+
+.ab_perf {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 3px 10px;
+    background: #eef4f9;
+    border: 1px solid #b9cbd9;
+    border-radius: 4px;
+    white-space: nowrap;
+}
+
+.ab_perf b {
+    font: 700 14px/1 var(--f16-font);
+    color: #23405a;
+}
+
+.ab_perf_state {
+    font: 13px/1 var(--f16-font);
+    color: var(--f16-accent);
+}
+
+.ab_perf_nums {
+    font: 13px/1 var(--f16-mono);
+    color: #46545f;
+}
+
+/* 飞行状态格里的性能数值 */
+.fs_cell u {
+    display: inline-block;
+    font: 700 13px/1.2 var(--f16-mono);
+    color: #5a6b78;
+    text-decoration: none;
+    white-space: nowrap;
+    letter-spacing: -.3px;
+}
+
+.fs_cell.selectable u {
+    color: #1b5e9e;
+}
+
+.fs_cell.selectable i {
+    color: #0d2a45;
+}
+
+/* ==================== 辅助表对话框 ==================== */
+#charts_dialog {
+    position: fixed;
+    top: 6vh;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(1180px, 94vw);
+    max-height: 88vh;
+    z-index: 520;
+    display: flex;
+    flex-direction: column;
+    background: #ffffff;
+    border: 1px solid #8a98a4;
+    border-radius: 8px;
+    box-shadow: 0 12px 40px rgba(12, 28, 44, .38);
+}
+
+#charts_dialog[hidden] {
+    display: none;
+}
+
+#charts_dialog .dialog_header {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    padding: 9px 14px;
+    font: 700 14px/1 var(--f16-font);
+    color: #fff;
+    background: #2c3e50;
+    border-radius: 7px 7px 0 0;
+}
+
+#charts_dialog .dialog_hint {
+    font: 13px/1 var(--f16-font);
+    font-weight: 400;
+    color: #b7c6d3;
+}
+
+#charts_dialog .dialog_x {
+    position: absolute;
+    top: 7px;
+    right: 12px;
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1;
+    color: #cfd9e2;
+}
+
+#charts_dialog .dialog_x:hover {
+    color: #fff;
+}
+
+#charts_body {
+    padding: 16px 22px 24px;
+    overflow-y: auto;
+    font-size: 14px;
+}
+
+.chart_section {
+    margin-bottom: 18px;
+}
+
+.chart_section {
+    margin-bottom: 24px;
+}
+
+.chart_section h3 {
+    margin: 0 0 10px;
+    padding-bottom: 6px;
+    font: 700 17px/1 var(--f16-font);
+    color: #23405a;
+    border-bottom: 2px solid #c2cdd6;
+}
+
+.chart_table {
+    width: 100%;
+    border-collapse: collapse;
+    font: 15px/1.4 var(--f16-mono);
+    table-layout: auto;
+}
+
+.chart_table th,
+.chart_table td {
+    padding: 7px 10px;
+    border: 1px solid #d5dee5;
+    text-align: center;
+    vertical-align: middle;
+}
+
+.chart_table thead th {
+    background: #e4edf4;
+    font: 700 14px/1.2 var(--f16-font);
+    color: #1b3346;
+    white-space: nowrap;
+}
+
+.chart_table tbody th {
+    background: #f2f7fa;
+    font: 700 15px/1.2 var(--f16-font);
+    color: var(--f16-accent);
+    white-space: nowrap;
+}
+
+.chart_table .col_head {
+    text-align: center;
+}
+
+.chart_table .col_num {
+    min-width: 40px;
+    font-variant-numeric: tabular-nums;
+}
+
+.chart_table td.col_num {
+    font-size: 15px;
+    font-weight: 600;
+    color: #16212b;
+}
+
+.chart_table td.col_num.empty {
+    color: #c2cdd6;
+    font-weight: 400;
+}
+
+.chart_table tbody tr:nth-child(even) td.col_num {
+    background: #fafcfe;
+}
+
+.chart_flow {
+    margin: 0;
+    padding-left: 24px;
+    font: 15px/2 var(--f16-font);
+}
+
+.chart_flow li {
+    padding: 2px 0;
+}
+
+.chart_flow li b {
+    color: #1b3346;
+    font-size: 15px;
+}
+
+.chart_flow li span {
+    margin-left: 10px;
+    color: var(--f16-text-dim);
+    font-size: 14px;
+}
+
+.chart_flow li em {
+    margin-left: 8px;
+    padding: 1px 7px;
+    font: 14px/1.6 var(--f16-mono);
+    font-style: normal;
+    color: #2b6cb0;
+    background: #eaf3ff;
+    border: 1px solid #b9d6f2;
+    border-radius: 3px;
+    white-space: nowrap;
+}
+
+.chart_empty {
+    color: #9aa8b4;
+    font-size: 14px;
+}
+
+#toolbar button.active {
+    background-color: #0004;
+}
+
+
+/* ==================== 地图可点格（部署） ==================== */
+/* 部署格直接点地图选，不再用下拉列表（规则 4.1-3：部署就是在图上指格子）。
+   两种情形分开处理：
+     hex_targets_all        —— 可选格占多数（如部署第一架，整张图都合法）。
+                               不染色，否则全绿等于没高亮，还盖掉地图；只留 hover。
+     hex_targets_selective  —— 只有部分格合法。可选的染绿，其余压暗。 */
+
+#hex_map .numbered-hex.hex_target .hex-shape {
+    cursor: pointer;
+}
+
+#hex_map .numbered-hex.hex_target:hover .hex-shape {
+    fill: rgba(80, 190, 255, .88);
+    stroke: #1b4f86;
+    stroke-width: 3.5;
+}
+
+/* --- 只有部分格合法：可点的统一染蓝，其余压暗 --- */
+#hex_map.hex_targets_selective .numbered-hex.hex_target .hex-shape {
+    fill: rgba(120, 200, 255, .60);
+    stroke: #2b6cb0;
+    stroke-width: 2.5;
+}
+
+#hex_map.hex_targets_selective .numbered-hex.hex_target .hex-label {
+    fill: #0d2a45;
+    font-weight: 700;
+}
+
+#hex_map.hex_targets_selective .numbered-hex:not(.hex_target) .hex-shape {
+    fill: rgba(255, 255, 255, .06);
+}
+
+#hex_map.hex_targets_selective .numbered-hex:not(.hex_target) .hex-label {
+    opacity: .35;
+}
+
+.ab_map_hint {
+    font: 14px/1 var(--f16-font);
+    color: #2f9e4f;
+    font-weight: 600;
+}
+
+
+/* ==================== 性能面板（飞机性能卡 5x5） ==================== */
+/* 规则 6.0：每格三个数值 —— 移动力 / 高度变化 / 回旋次数。
+   数据来自 data/aircraft-cards.js，27 张卡都在浏览器本地，
+   所以对手的卡也能查。 */
+
+#panel_body {
+    max-height: 58vh;
+}
+
+.perf_picker {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-bottom: 8px;
+}
+
+.perf_pick {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    font: 700 14px/1 var(--f16-font);
+    color: #1b2733;
+    background: #eef3f7;
+    border: 2px solid;
+    border-color: #ffffff #b3bfc8 #b3bfc8 #ffffff;
+    outline: 1px solid #9aa8b4;
+    border-radius: 2px;
+    cursor: pointer;
+}
+
+.perf_pick:active {
+    border-color: #b3bfc8 #ffffff #ffffff #b3bfc8;
+    padding: 5px 9px 3px 11px;
+}
+
+.perf_pick b {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 14px;
+    height: 14px;
+    font: 700 12px/1 var(--f16-font);
+    color: #fff;
+    border-radius: 3px;
+}
+
+.perf_pick.side-blue b { background: var(--f16-blue); }
+.perf_pick.side-red  b { background: var(--f16-red); }
+
+.perf_pick i {
+    font-style: normal;
+    font: 12px/1 var(--f16-mono);
+    color: var(--f16-text-dim);
+}
+
+.perf_pick:hover { background: #e2eef7; border-color: var(--f16-accent); }
+
+.perf_pick.current {
+    background: #dcebf8;
+    border-color: var(--f16-accent);
+    box-shadow: inset 0 -2px 0 var(--f16-accent);
+}
+
+.perf_head {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    margin-bottom: 7px;
+    padding-bottom: 5px;
+    border-bottom: 1px solid #dde5ea;
+}
+
+.perf_head b {
+    font: 700 15px/1 var(--f16-font);
+    color: #1b3346;
+}
+
+.perf_nick {
+    font: 14px/1 var(--f16-font);
+    color: var(--f16-text-dim);
+}
+
+.perf_state {
+    margin-left: auto;
+    font: 14px/1 var(--f16-font);
+    color: var(--f16-accent);
+}
+
+.perf_table {
+    border-collapse: collapse;
+    font: 15px/1.2 var(--f16-mono);
+}
+
+.perf_table th {
+    padding: 4px 7px;
+    font: 700 13px/1.2 var(--f16-font);
+    color: #23405a;
+    background: #eef4f9;
+    border: 1px solid #d5dee5;
+    text-align: center;
+    white-space: nowrap;
+}
+
+.perf_table .perf_row_head {
+    background: #eef4f9;
+    text-align: right;
+}
+
+.perf_cell {
+    padding: 3px 6px;
+    border: 1px solid #d5dee5;
+    text-align: center;
+    background: #fff;
+    white-space: nowrap;
+}
+
+.perf_cell span {
+    display: inline-block;
+    min-width: 22px;
+}
+
+.perf_mv { color: #1b3346; font-weight: 700; }
+.perf_alt { color: #2f8f4f; }
+.perf_tn { color: #b06a1f; }
+
+.perf_na { color: #c2cdd6; }
+
+.perf_cell.current {
+    background: #fff3c4;
+    box-shadow: inset 0 0 0 2px #e8b53a;
+}
+
+.perf_cell.selected {
+    background: #d8ecff;
+}
+
+.perf_legend {
+    display: flex;
+    gap: 14px;
+    margin-top: 7px;
+    font: 13px/1 var(--f16-font);
+}
+
+.perf_legend span::before {
+    content: "■ ";
+    font-size: 11px;
+}
+
+
+/* ==================== 辅助表：用法说明 ==================== */
+/* 判定表本身只是一堆数字。玩家真正需要的是"怎么用"——
+   尤其是两张表的判定方向相反（机炮看低于，导弹看小于等于），
+   不写出来极易用反。 */
+
+.chart_usage {
+    margin: 0 0 12px;
+    padding: 12px 16px;
+    background: #f4f8fb;
+    border: 1px solid #d5e2ec;
+    border-left: 4px solid var(--f16-accent);
+    border-radius: 5px;
+}
+
+.chart_usage_title {
+    margin-bottom: 6px;
+    font: 700 14px/1 var(--f16-font);
+    color: #1b3346;
+    letter-spacing: .05em;
+}
+
+.chart_usage ol {
+    margin: 0;
+    padding-left: 22px;
+    font: 14px/1.85 var(--f16-font);
+    color: #2c3e50;
+}
+
+.chart_usage ol li {
+    padding: 1px 0;
+}
+
+.chart_usage ol b {
+    color: #1b3346;
+}
+
+.chart_verdict {
+    margin-top: 9px;
+    padding: 8px 12px;
+    font: 14px/1.7 var(--f16-font);
+    color: #2c3e50;
+    background: #ffffff;
+    border: 1px solid #d5e2ec;
+    border-radius: 4px;
+}
+
+.chart_verdict b {
+    color: #1b3346;
+}
+
+.chart_verdict i {
+    font-style: normal;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 3px;
+}
+
+.v_kill   { color: #fff; background: #c0392b; }
+.v_damage { color: #fff; background: #d68910; }
+.v_miss   { color: #fff; background: #7f8c8d; }
+
+.chart_note {
+    display: inline-block;
+    margin-left: 8px;
+    font-size: 13px;
+    color: var(--f16-text-dim);
+}
+
+/* 机炮等级 A-G 对应的机型 */
+.chart_ref {
+    margin-top: 14px;
+    padding: 10px 14px;
+    background: #fafcfe;
+    border: 1px solid #e2ebf2;
+    border-radius: 5px;
+}
+
+.chart_ref_title {
+    margin-bottom: 7px;
+    font: 700 13px/1 var(--f16-font);
+    color: #23405a;
+}
+
+.chart_ref_table {
+    border-collapse: collapse;
+    font: 14px/1.5 var(--f16-font);
+}
+
+.chart_ref_table th {
+    width: 34px;
+    padding: 3px 9px;
+    font: 700 15px/1.5 var(--f16-mono);
+    color: var(--f16-accent);
+    background: #eef4f9;
+    border: 1px solid #d5dee5;
+    text-align: center;
+}
+
+.chart_ref_table td {
+    padding: 3px 12px;
+    color: #2c3e50;
+    border: 1px solid #d5dee5;
+}
+
+.chart_table .col_head {
+    font-size: 13px;
+}
+
+
+/* ==================== 高度表：1 列 / 2 列切换 ==================== */
+/* 1 列 38 行时行高只有 15px，算子挤在里头。
+   2 列后每列 19 行，行高翻倍到约 32px，算子能放到 24px。
+   宽度也翻倍（59 -> 122px），用掉左侧本来闲置的横向空间。
+   按钮在标题栏右侧，点一下切换。 */
+
+.as_title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 3px 4px 4px;
+    text-align: left;
+    letter-spacing: normal;
+}
+
+.as_label {
+    padding-left: 2px;
+    letter-spacing: .1em;
+}
+
+#as_cols {
+    padding: 2px 6px;
+    font: 700 11px/1.2 var(--f16-font);
+    color: #0d2a45;
+    background: #dcebf8;
+    border: 2px solid;
+    border-color: #ffffff #8fa9bf #8fa9bf #ffffff;
+    outline: 1px solid #7d95aa;
+    border-radius: 2px;
+    cursor: pointer;
+    white-space: nowrap;
+    letter-spacing: normal;
+}
+
+#as_cols:hover { background: #cbe2f6; }
+
+#as_cols:active {
+    border-color: #8fa9bf #ffffff #ffffff #8fa9bf;
+    padding: 3px 5px 1px 7px;
+}
+
+#altitude_strip.cols2 .as_mark {
+    max-height: 26px;
+    font-size: 15px;
+    padding: 0 5px;
+    border-radius: 3px;
+}
+
+#altitude_strip.cols2 .as_num {
+    font-size: 14px;
+    flex: 0 0 19px;
+}
+
+
+/* ==================== 文字可选中 ==================== */
+/* 平台 client.css 有 html { user-select: none }，是为了拖动地图时不选中文字。
+   但表格、面板、战报里的文字玩家需要能框选复制，单独放开。
+   地图和算子区保持不可选，免得拖拽时选出一堆文字。 */
+#charts_dialog,
+#charts_dialog *,
+#panel_dropdown,
+#panel_dropdown *,
+#turn_info,
+#log,
+#status,
+#action_bar,
+#altitude_strip {
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+/* ==================== 高度表：单列 + 大算子 ==================== */
+/* 算子（飞机图标）是高度表上唯一要看清楚的东西，尽量占满行。
+   宽度从 59 放到 72px，多出来的都归算子。 */
+
+#altitude_strip {
+    width: 108px;
+}
+
+.as_num {
+    flex: 0 0 20px;
+    font: 700 14px/1 var(--f16-mono);
+}
+
+.as_mark {
+    min-width: 0;
+    height: calc(100% - 2px);
+    max-height: 17px;
+    padding: 0 4px;
+    font: 700 15px/1 var(--f16-font);
+    border-radius: 3px;
+}
+
+.as_marks {
+    gap: 2px;
+}
+
+/* 单列时算子可以再宽一点（同层最多 4 架，按 flex 自动均分） */
+.as_col .as_marks .as_mark {
+    max-width: 26px;
+}
+
+.as_title {
+    justify-content: center;
+    padding: 4px 0 5px;
+}
+
+
+/* ==================== 辅助表：方位示意图 ==================== */
+/* 规则 12.2-4 用一张图说明方位，规则书里那张标着"略"。
+   这里按格心相对位置画出六个邻格，按区域着色。 */
+
+.aspect_wrap {
+    margin: 0 0 14px;
+    padding: 10px 12px;
+    background: #fafcfe;
+    border: 1px solid #dde7ee;
+    border-radius: 5px;
+}
+
+.aspect_svg {
+    display: block;
+    width: 100%;
+    max-width: 460px;
+    height: auto;
+    margin: 0 auto;
+    user-select: none;
+}
+
+.aspect_hex {
+    stroke: #8fa3b5;
+    stroke-width: 1.6;
+    stroke-linejoin: round;
+}
+
+.az_front      { fill: #bfe6c6; }   /* 前方 */
+.az_front_side { fill: #eceff2; }   /* 前方侧面：性能卡没有这一栏 */
+.az_rear_side  { fill: #ffd9a8; }   /* 后方侧面 */
+.az_rear       { fill: #f7bcb4; }   /* 后方 */
+.az_none       { fill: #eceff2; }   /* 不可发射 */
+.az_center     { fill: #ffffff; stroke: #2c3e50; stroke-width: 2.4; }
+
+.aspect_nose {
+    fill: #2c3e50;
+}
+
+.aspect_label {
+    font: 700 13px var(--f16-font);
+    fill: #1b3346;
+    text-anchor: middle;
+    pointer-events: none;
+}
+
+.aspect_label.l_rear  { fill: #8a3a2e; }
+.aspect_label.l_front { fill: #1f6b3a; }
+.aspect_label.l_side  { fill: #8a98a4; }
+
+.aspect_legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    margin: 10px auto 8px;
+    max-width: 460px;
+}
+
+.aspect_chip {
+    display: inline-block;
+    width: 18px;
+    height: 15px;
+    border: 1px solid #8fa3b5;
+    /* 六边形外观，和图上一致 */
+    clip-path: polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%);
+    margin-right: -4px;
+}
+
+.aspect_chip.az_front      { background: #bfe6c6; }
+.aspect_chip.az_front_side { background: #eceff2; }
+.aspect_chip.az_rear_side  { background: #ffd9a8; }
+.aspect_chip.az_rear       { background: #f7bcb4; }
+.aspect_chip.az_none       { background: #eceff2; }
+
+.aspect_legend_text {
+    font: 13px var(--f16-font);
+    color: #5a6b78;
+    margin-right: 6px;
+}
+
+.aspect_caption {
+    max-width: 460px;
+    margin: 0 auto;
+    font: 13.5px/1.65 var(--f16-font);
+    color: #5a6b78;
+    text-align: center;
+}
+
+.aspect_caption b {
+    color: #1b3346;
+}
+
+
+/* ==================== 高度表：悬浮面板 ==================== */
+/* 原来当作网格里的一列：宽度挤地图、高度挤行高，两头受气。
+   改成浮在地图左上角的卡片：不参与布局，想要多大给多大。 */
+
+#altitude_strip {
+    position: fixed;
+    left: 10px;
+    top: 56px;          /* 兜底；JS 会按操作栏实际高度重设 */
+    bottom: 42px;       /* 兜底；JS 会按状态条实际位置重设 */
+    width: 108px;
+    z-index: 300;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: rgba(252, 253, 255, .95);
+    border: 1px solid #9fb3c4;
+    border-radius: 8px;
+    box-shadow: 0 6px 22px rgba(12, 28, 44, .30);
+    backdrop-filter: blur(3px);
+}
+
+#altitude_strip.hidden {
+    display: none;
+}
+
+/* 悬浮面板的标题做成可抓手的样子 */
+#altitude_strip .as_title {
+    flex: 0 0 auto;
+    padding: 5px 6px;
+    font-size: 12px;
+    color: #46545f;
+    background: #dde8f0;
+    border-bottom: 1px solid #9fb3c4;
+    border-radius: 7px 7px 0 0;
+}
+
+#altitude_strip .as_body {
+    flex: 1 1 auto;
+    display: flex;
+    min-height: 0;
+    padding: 2px 0;
+}
+
+#altitude_strip .as_col {
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
+/* 行：数字 + 算子，都垂直居中在同一行 */
+#altitude_strip .as_row {
+    flex: 1 1 0;
+    min-height: 0;
+    box-sizing: border-box;
+    display: flex;
+    align-items: stretch;   /* 算子竖直拉满行高 */
+    gap: 0;
+    padding: 0;
+    border-bottom: 1px solid #e8eef3;
+    overflow: hidden;
+}
+
+#altitude_strip .as_row.labeled {
+    background: #dde8f0;
+    /* 不用 border-top：它会让该行比别的行高 1px，整列高度不齐 */
+    box-shadow: inset 0 1px 0 #c2d2de;
+}
+
+#altitude_strip .as_row.has_marks {
+    background: #fff3d4;
+}
+
+/* 有算子的行：高度数字加粗放大，并和算子之间加一道分隔，
+   让人一眼看出"这一层的飞机是哪几架" */
+#altitude_strip .as_row.has_marks .as_num {
+    font-size: 15px;
+    color: #1b3346;
+    border-left-color: #d68910;
+}
+
+#altitude_strip .as_row.has_marks .as_marks {
+    border-left: 2px solid #e0a92e;
+    padding-left: 2px;
+}
+
+#altitude_strip .as_num {
+    flex: 0 0 22px;
+    align-self: center;
+    font: 700 14px/1 var(--f16-mono);
+    color: #46545f;
+    text-align: right;
+    /* 刻度竖线，把 38 行串成尺子 */
+    border-left: 3px solid transparent;
+    padding-left: 2px;
+    padding-right: 2px;
+}
+
+#altitude_strip .as_row.labeled .as_num { border-left-color: #7d8b96; }
+#altitude_strip .as_row.pickable .as_num { border-left-color: var(--f16-accent); }
+
+#altitude_strip .as_marks {
+    flex: 1 1 auto;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 1px;
+    min-width: 0;
+}
+
+#altitude_strip .as_mark {
+    /* 算子就是这一列的主角：高吃满行、宽吃满整行，不留白。
+       原来限了 max-width:30px，2 架时各 28px 而右边还空 40px。 */
+    flex: 1 1 0;
+    min-width: 0;
+    height: 100%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font: 700 14px/1 var(--f16-font);
+    font-style: normal;
+    color: #fff;
+    border-radius: 3px;
+    border: 1px solid rgba(0, 0, 0, .35);
+    overflow: hidden;
+}
+
+#altitude_strip .as_mark.side-blue { background: var(--f16-blue); }
+#altitude_strip .as_mark.side-red  { background: var(--f16-red); }
+#altitude_strip .as_mark.current { box-shadow: 0 0 0 2px #ffd75e; }
+
+#altitude_strip .as_row.pickable {
+    cursor: pointer;
+    background: #dceefc;
+}
+
+#altitude_strip .as_row.pickable:hover {
+    background: #c2e0f8;
+}
+
+
+/* ==================== 高度表：同层多架时的缩放 ==================== */
+/* 一局最多双方各 4 架 = 8 个算子。面板扣掉数字列只剩 79px，
+   8 个各得 10px —— 原字号会把数字裁掉。按同层架数分级缩字号。 */
+
+#altitude_strip .as_mark {
+    padding: 0 1px;
+    letter-spacing: -.3px;
+}
+
+/* 5-6 架 */
+#altitude_strip .as_row[data-marks="5"] .as_mark,
+#altitude_strip .as_row[data-marks="6"] .as_mark {
+    font-size: 12px;
+}
+
+/* 7-8 架：字号压到 10px，单数字约 6px，10px 的格子放得下 */
+#altitude_strip .as_row[data-marks="7"] .as_mark,
+#altitude_strip .as_row[data-marks="8"] .as_mark {
+    font-size: 10px;
+    letter-spacing: -.6px;
+    border-radius: 2px;
+}
+
+/* 数字列在有算子时略窄一点，把宽度让给算子 */
+#altitude_strip .as_row.has_marks .as_num {
+    flex: 0 0 20px;
+}
+
+
+/* 飞行状态格的图例：三个数字的含义集中说明一次 */
+.fs_legend {
+    flex: 0 0 auto;
+    align-self: center;
+    margin-left: 6px;
+    font: 13px/1.3 var(--f16-font);
+    color: #5a6b78;
+    white-space: nowrap;
+}
+
+/* 格子里只剩数字，加粗、字距收一点，160px 的格子放得下最长的 "3/-1/-2/1" */
+.fs_cell u {
+    font: 700 14px/1 var(--f16-mono);
+    letter-spacing: -.4px;
+}
+
+
+/* ==================== 飞行状态格：三种状态 ==================== */
+/* 规则 9.0 的飞行状态表。玩家要一眼分清：
+     当前（现在在这里） / 本次可达（可点） / 不可达（本次到不了）
+   三态用底色的冷暖区分，当前态另加粗边和内标记。 */
+
+/* --- 不可达：冷灰，压低 --- */
+.fs_cell.unreachable {
+    color: #9aa8b4;
+    background: #f1f4f7;
+    border-color: #ffffff #ccd4da #ccd4da #ffffff;
+    outline-color: #d5dde3;
+    cursor: not-allowed;
+}
+
+.fs_cell.unreachable u {
+    color: #b3bfc8;
+}
+
+.fs_cell.unreachable i {
+    color: #9aa8b4;
+}
+
+/* --- 本次可达：蓝，可点 --- */
+.fs_cell.selectable {
+    color: #0d2a45;
+    background: #cfe6fb;
+    border-color: #ffffff #5f8cb5 #5f8cb5 #ffffff;
+    outline: 2px solid #2b6cb0;
+    cursor: pointer;
+}
+
+.fs_cell.selectable u {
+    color: #14538f;
+}
+
+.fs_cell.selectable:hover {
+    background: #c2ddf5;
+}
+
+.fs_cell.selectable:active {
+    background: #a8cfef;
+    border-color: #5f8cb5 #ffffff #ffffff #5f8cb5;
+    padding: 7px 6px 5px 8px;
+}
+
+/* --- 当前状态：琥珀金，最醒目；左上角一个小圆点做锚 --- */
+.fs_cell.current {
+    position: relative;
+    color: #4a3306;
+    background: #ffe6a8;
+    border-color: #fff3d0 #b8892a #b8892a #fff3d0;
+    outline: 2px solid #b8892a;
+}
+
+.fs_cell.current u {
+    color: #7a5504;
+}
+
+.fs_cell.current::before {
+    content: "";
+    position: absolute;
+    left: 3px;
+    top: 3px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #b8892a;
+    box-shadow: 0 0 0 1.5px #fff6dd;
+}
+
+/* 当前状态同时也可选时，保留金底 + 蓝色可点提示 */
+.fs_cell.current.selectable {
+    background: #ffe6a8;
+    cursor: pointer;
+}
+
+.fs_cell.current.selectable:hover {
+    background: #ffdb85;
+}
+
+/* --- 图例 --- */
+.fs_legend {
+    flex: 0 0 auto;
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    font: 13px/1.4 var(--f16-font);
+    color: #46545f;
+}
+
+.fs_key {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    margin-left: 8px;
+    border-radius: 3px;
+    border: 1px solid #8fa3b5;
+    vertical-align: -2px;
+}
+
+.fs_key:first-child { margin-left: 0; }
+.fs_legend > .fs_key + .fs_key { margin-left: 14px; }
+
+.fs_key_current { background: #ffe6a8; border-color: #b8892a; }
+.fs_key_go      { background: #d7e9fa; border-color: #2b6cb0; }
+.fs_key_no      { background: #f1f4f7; border-color: #ccd4da; }
+
+.fs_num_hint {
+    margin-left: 12px;
+    padding-left: 10px;
+    border-left: 1px solid #ccd4da;
+    color: #5a6b78;
+}
+
+
+/* ==================== 锁定 / 导引图层（规则 14.2） ==================== */
+
+.hud-layer {
+    pointer-events: none;
+}
+
+/* 锁定标记：被锁定的目标右上角，数字 = 发射机编号 */
+.hud_lock_bg {
+    fill: #1b2733;
+    stroke: #ffd75e;
+    stroke-width: 2;
+}
+
+.hud_lock_num {
+    fill: #ffd75e;
+    font: 700 11px var(--f16-font);
+    text-anchor: middle;
+}
+
+.hud_lock_line {
+    stroke: #ffd75e;
+    stroke-width: 1.4;
+    stroke-dasharray: 5 4;
+    opacity: .75;
+}
+
+/* 导引指示：正在导引 RH 的飞机外圈（本回合不能攻击） */
+.hud_guide_ring {
+    fill: none;
+    stroke: #c0392b;
+    stroke-width: 2.5;
+    stroke-dasharray: 7 5;
+    opacity: .9;
+}
+
+.hud_guide_line {
+    stroke: #c0392b;
+    stroke-width: 1.6;
+    stroke-dasharray: 3 5;
+    opacity: .6;
+}
+
+.hud_guide_tag {
+    fill: #fff;
+    font: 700 11px var(--f16-font);
+    text-anchor: middle;
+    paint-order: stroke;
+    stroke: #c0392b;
+    stroke-width: 3.5px;
+    stroke-linejoin: round;
+}
+
+
+/* ==================== 高度表：已行动标记 ==================== */
+/* 规则 8.0 从低到高依次行动。已经动过的飞机要能一眼看出来，
+   否则玩家会反复去数行动顺序。 */
+#altitude_strip .as_mark.acted {
+    opacity: .5;
+    background-image: repeating-linear-gradient(45deg,
+        rgba(255, 255, 255, .55) 0 3px, transparent 3px 6px);
+}
+
+#altitude_strip .as_mark.acted::after {
+    content: "";
+}
+
+/* 正在行动的那一架：金色描边（已有 .current） */
+#altitude_strip .as_mark.current {
+    box-shadow: 0 0 0 2px #ffd75e;
+    opacity: 1;
+}
+
+
+/* ==================== 纸面航向：点邻格选择 ==================== */
+/* 航向 1-6 = 六个邻格方向。点邻格即"机头对准那条边"。 */
+
+#hex_map .numbered-hex.heading_origin .hex-shape {
+    fill: rgba(255, 214, 102, .75);
+    stroke: #b8892a;
+    stroke-width: 3;
+}
+
+#hex_map .numbered-hex.heading_target .hex-shape {
+    fill: rgba(120, 200, 255, .60);
+    stroke: #2b6cb0;
+    stroke-width: 2.5;
+    cursor: pointer;
+}
+
+#hex_map .numbered-hex.heading_target:hover .hex-shape {
+    fill: rgba(80, 190, 255, .85);
+    stroke: #1b4f86;
+    stroke-width: 3.5;
+}
+
+#hex_map .numbered-hex.heading_target .hex-label {
+    fill: #0d2a45;
+    font-weight: 700;
+}
+
+
+/* ==================== 配色规则（务必遵守） ==================== */
+/* 地图和面板上只用三种语义色，不要再加第四种：
+     金 #ffd75e / #ffe6a8  —— 当前、已选、起点
+     蓝 #2b6cb0 / #cfe6fb  —— 可点、可达、可选
+     灰 #f1f4f7 / #ccd4da  —— 不可用、不可达
+   状态色（红=受损/锁定、橙=标记带）只在表达规则本身的状态时用，
+   不作为"可点/不可点"的区分手段。
+   之前部署格用绿、航向格用青、可达格用蓝，三种颜色表达同一件事，
+   视觉噪音很大。 */
+
+
+/* ==================== 侧边栏可读性 ==================== */
+/* 问题：平台 client.css 给 #log / #turn_info 用的是
+     --font-small = "Source Serif SmText"（衬线、光学小字号）
+   12px 衬线在屏幕上笔画太细，加上 #turn_info 的 font-style: italic，
+   整块看起来是灰的。
+   这里统一换成无衬线、放大字号、字体不再斜体，并把浅色提到 AA 对比度。 */
+
+/* 1. 侧边栏一律用无衬线，挡住平台的衬线字体渗进来 */
+aside,
+aside * {
+    font-family: var(--f16-font);
+}
+
+/* 2. 回合进度：12px 斜体衬线 -> 14px 正常无衬线
+   注意 font-family 必须写在 ID 选择器里：
+   平台 client.css 用的是 #turn_info { font-family: var(--font-small) }，
+   ID 特异性 (1,0,0) 高于 aside * 的 (0,0,1,1)，只写 aside * 会被压住。 */
+#turn_info,
+#log {
+    font-family: var(--f16-font);
+}
+
+#turn_info {
+    font-size: 14px;
+    line-height: 1.55;
+    font-style: normal;
+    color: var(--f16-text);
+}
+
+/* 3. 战报：14 -> 15px，行距略放 */
+#log {
+    font-size: 15px;
+    line-height: 1.62;
+}
+
+/* 4. 角色卡里的用户名去掉斜体 */
+#roles .role_user {
+    font-style: normal;
+    font-size: 13px;
+    color: #46545f;
+}
+
+/* 5. 提亮所有偏浅的文字（数字是 白底 对比度） */
+.turn_k {
+    color: #46545f;          /* 标签：7.4:1 */
+}
+
+.ti_hex {
+    color: #46545f;          /* 格号：原 #5c6b78 -> 7.4:1 */
+}
+
+.ti_alt {
+    color: #33404b;          /* 高度：原 #46545f -> 更实 */
+}
+
+.ti_hdg {
+    color: #5c6b78;          /* 航向：原 #8a98a4 只有 2.9:1，不达标 -> 5.6:1 */
+}
+
+.ti_name {
+    color: #16212b;          /* 机型名：再压深一档 */
+}
+
+/* 6. 战报里的次要行也别太浅 */
+#log .log_move {
+    color: #1b2733;
+}
+
+
+/* ==================== 性能面板：最多两架并排对比 ==================== */
+/* 右侧空间足够放两张性能卡，对比双方机型是这类游戏的常见需求。
+   点标签加入对比，再点一下移出；最多两架，第三架挤掉最早选的。 */
+
+.perf_cards {
+    display: grid;
+    gap: 14px;
+    align-items: start;
+}
+
+.perf_cards.cols1 { grid-template-columns: minmax(0, 1fr); }
+.perf_cards.cols2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+/* 每张卡是一个独立区块，用左侧色条标阵营 */
+.perf_card {
+    min-width: 0;
+    border: 1px solid var(--f16-border-lo);
+    border-left: 4px solid var(--f16-border);
+    border-radius: 4px;
+    padding: 6px 8px 8px;
+    background: #fff;
+}
+
+.perf_card.side-blue { border-left-color: var(--f16-blue); }
+.perf_card.side-red  { border-left-color: var(--f16-red); }
+
+/* 两列时表格收紧一点，5 列在 1/2 宽度里仍要看得清 */
+.perf_cards.cols2 .perf_table { font-size: 12px; }
+.perf_cards.cols2 .perf_table th,
+.perf_cards.cols2 .perf_table td { padding: 2px 3px; }
+.perf_cards.cols2 .perf_head b { font-size: 13px; }
+.perf_cards.cols2 .perf_nick { font-size: 11px; }
+
+/* 标签上的序号角标：1 = 左卡，2 = 右卡 */
+.perf_pick { position: relative; }
+
+.perf_slot {
+    display: inline-block;
+    width: 15px;
+    height: 15px;
+    margin-right: 4px;
+    border-radius: 50%;
+    background: #1b2733;
+    color: #fff;
+    font: 700 10px/15px var(--f16-font);
+    text-align: center;
+    vertical-align: 1px;
+    text-decoration: none;
+}
+
+.perf_pick.picked {
+    outline: 2px solid #1b2733;
+    outline-offset: -1px;
+    background: #eef4fa;
+}
+
+
+/* ==========================================================================
+   军事主题皮肤（座舱 HUD / 军用简报）
+   --------------------------------------------------------------------------
+   原来的配色是浅灰 + 蓝，像通用网页表单，和"冷战喷气机空战"对不上。
+   这一层把它换成深色军用界面：深蓝灰面板 + 琥珀色强调 + 等宽数字，
+   地图仍然是明亮的天空 —— 深色外框正好把地图衬出来。
+
+   沿用既有的三色语义，只换色值不改含义：
+     琥珀金 = 当前 / 已选 / 起点
+     亮蓝   = 可点 / 可达 / 可选
+     暗灰   = 不可用 / 不可达
+   ========================================================================== */
+
+:root {
+    --f16-bg:        #0d1621;
+    --f16-panel:     #16222f;
+    --f16-panel-2:   #1d2b3a;
+    --f16-panel-3:   #253546;
+    --f16-border:    #33465a;
+    --f16-border-lo: #24323f;
+    --f16-text:      #dde8f2;
+    --f16-text-dim:  #93a8bb;
+    --f16-accent:    #4aa8dc;
+    --f16-blue:      #4d8fd0;
+    --f16-red:       #d9574a;
+    --f16-amber:     #ffb700;
+    --f16-cyan:      #46c7e8;
+    --f16-status-bg: #08111a;
+    --f16-status-fg: #a9c4d8;
+}
+
+/* ---------- 页面底色 ---------- */
+html,
+body {
+    background-color: var(--f16-bg);
+}
+
+/* ---------- 顶栏：深色条 + 琥珀色下沿（仪表盘的分隔线） ---------- */
+header {
+    background: linear-gradient(180deg, #1b2937 0%, #14202c 100%);
+    border-bottom: 2px solid var(--f16-amber);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, .45);
+}
+
+/* 平台工具栏图标是黑色 SVG，深底上必须反白 */
+#toolbar img,
+#toolbar summary img,
+header menu img {
+    filter: invert(1) brightness(1.05);
+    opacity: .92;
+}
+
+#toolbar button:hover img,
+#toolbar button.active img {
+    opacity: 1;
+}
+
+/* ==========================================================================
+   平台的弹出菜单（顶栏齿轮 / 笔记 等 details > menu）
+   --------------------------------------------------------------------------
+   这是**公共元素**，模块不能只靠继承。平台的 client.css 里写的是：
+       menu            { background-color: white; border: 1px solid black }
+       menu li a       { color: inherit }          ← 继承！
+       menu li:hover   { background-color: black; color: white }
+   本模块顶栏是深色的，如果不管它，菜单会是"白底 + 从 header 继承来的浅字" ——
+   整块菜单看不见字。这里把它一起做成深色，hover 用琥珀色。
+   ========================================================================== */
+header details menu,
+header details menu menu {
+    background-color: var(--f16-panel);
+    border-color: var(--f16-border);
+    color: var(--f16-text);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .55);
+}
+
+header details menu li,
+header details menu li a,
+header details menu li label {
+    color: var(--f16-text);
+}
+
+header details menu li:hover,
+header details menu li:hover a,
+header details menu li:hover label {
+    background-color: rgba(255, 183, 0, .18);
+    color: #ffd75e;
+}
+
+header details menu li.separator {
+    border-top: 1px solid var(--f16-border);
+}
+
+header details menu li.disabled,
+header details menu li.disabled a {
+    color: var(--f16-text-dim);
+}
+
+/* 平台给分组标题铺的是 gainsboro（client.css: menu li.title）。
+   深色菜单上会变成"浅灰底 + 浅字"，又是看不见 —— 换成琥珀色调。 */
+header details menu li.title {
+    background-color: rgba(255, 183, 0, .14);
+    color: var(--f16-text-dim);
+}
+
+/* 勾选态的 ::before 是 ✔，颜色跟着 li 走，深底上是浅色 ✓ */
+header details menu hr {
+    border-bottom-color: var(--f16-border);
+}
+
+/* 菜单里的图标也是黑色 SVG，深底上要反白 */
+header details menu img {
+    filter: invert(1) brightness(1.05);
+}
+
+#toolbar button.active {
+    background-color: rgba(255, 183, 0, .16);
+    box-shadow: inset 0 -3px 0 var(--f16-amber);
+}
+
+#toolbar .panel_btn.active {
+    background-color: rgba(255, 183, 0, .16);
+    box-shadow: inset 0 -3px 0 var(--f16-amber);
+}
+
+/* 顶栏的提示文字（平台建的 #prompt，在 header 里）。
+   ★ 只给 #prompt，不给 header —— header 里还挂着平台的 details 下拉菜单，
+   给 header 设 color 会顺着继承把菜单的文字也染色。 */
+header #prompt {
+    color: var(--f16-text);
+}
+
+/* 本模块自己的容器显式给文字色（body 不再给） */
+main,
+aside,
+footer#status,
+#action_bar,
+#altitude_strip,
+#panel_dropdown,
+#charts_dialog {
+    color: var(--f16-text);
+}
+
+/* ---------- 侧边栏 ---------- */
+aside {
+    background: var(--f16-panel);
+    border-left: 1px solid var(--f16-border);
+}
+
+#roles .role {
+    background: var(--f16-panel-2);
+    border-color: var(--f16-border);
+    color: var(--f16-text);
+}
+
+#roles .role.active {
+    background: #1e3346;
+    box-shadow: inset 0 0 0 1px #3d6b96;
+}
+
+#roles .role_user { color: var(--f16-text-dim); }
+
+#role_Blue .role_name span { color: #7fb6e8; }
+#role_Red  .role_name span { color: #e88274; }
+
+#turn_info {
+    background: #131e29;
+    border-top: 1px solid var(--f16-border-lo);
+    border-bottom: 1px solid var(--f16-border-lo);
+    color: var(--f16-text);
+}
+
+.turn_bar {
+    background: #0d1621;
+    border: 1px solid var(--f16-border);
+}
+
+.turn_bar i {
+    background: linear-gradient(90deg, var(--f16-accent), var(--f16-cyan));
+}
+
+.turn_k { color: var(--f16-text-dim); }
+.turn_v { color: var(--f16-text); }
+.turn_v.side-blue { color: #7fb6e8; }
+.turn_v.side-red  { color: #e88274; }
+
+/* 单位一览 */
+.ti_unit {
+    background: var(--f16-panel-2);
+    border: 1px solid var(--f16-border-lo);
+    color: var(--f16-text);
+}
+
+.ti_unit.current {
+    background: #1e3346;
+    box-shadow: inset 0 0 0 1px #3d6b96;
+}
+
+.ti_unit.gone { opacity: .35; }
+.ti_name { color: #e6eff7; }
+.ti_hex  { color: #9fb3c6; }
+.ti_alt  { color: #c3d4e2; }
+.ti_hdg  { color: #8ea3b6; }
+.ti_unit.side-blue .ti_no { color: #7fb6e8; }
+.ti_unit.side-red  .ti_no { color: #e88274; }
+
+/* 战报 */
+#log {
+    background: #101a24;
+    color: var(--f16-text);
+    scrollbar-color: #3a4d60 transparent;
+}
+
+#log > * {
+    border-bottom-color: #1c2937;
+}
+
+#log .log_move,
+#log > .log_move {
+    background: #1b2a39;
+    color: #ffd98a;
+    border-left: 3px solid var(--f16-amber);
+}
+
+/* ---------- 操作栏（核心交互区） ---------- */
+#action_bar {
+    background: linear-gradient(180deg, #18242f 0%, #131d27 100%);
+    border-bottom: 1px solid var(--f16-border);
+    color: var(--f16-text);
+}
+
+#action_bar select {
+    color: var(--f16-text);
+    background: var(--f16-panel-2);
+    border-color: var(--f16-border);
+}
+
+/* 操作按钮：琥珀色主按钮 */
+.ab_action {
+    background: linear-gradient(180deg, #2a3d50 0%, #21303f 100%);
+    color: var(--f16-text);
+    border: 1px solid var(--f16-border);
+    border-radius: 4px;
+}
+
+.ab_action:hover {
+    background: linear-gradient(180deg, #35506a 0%, #294057 100%);
+    border-color: var(--f16-accent);
+}
+
+.ab_group > label,
+.ab_label {
+    color: var(--f16-text-dim);
+}
+
+/* 5x5 飞行状态格：暗底三态 */
+.fs_cell {
+    background: #1a2634;
+    color: #b8c9d8;
+    border-color: #2b3b4c #101a24 #101a24 #2b3b4c;
+    outline-color: #24323f;
+}
+
+.fs_cell i { color: #cbd9e6; }
+.fs_cell u { color: #ffd98a; }
+
+.fs_cell.unreachable {
+    background: #141e28;
+    color: #5b6c7c;
+    border-color: #1c2833 #0c141c #0c141c #1c2833;
+    outline-color: #1c2833;
+}
+
+.fs_cell.unreachable i,
+.fs_cell.unreachable u { color: #4e5f6e; }
+
+.fs_cell.selectable {
+    background: #1d3b57;
+    color: #dcecfa;
+    border-color: #4a7ba6 #122334 #122334 #4a7ba6;
+    outline: 2px solid var(--f16-accent);
+}
+
+.fs_cell.selectable u { color: #9fd0f5; }
+
+.fs_cell.selectable:hover { background: #27506f; }
+
+.fs_cell.current {
+    background: #5a4300;
+    color: #ffe6a8;
+    border-color: #ffd75e #8a6500 #8a6500 #ffd75e;
+    outline: 2px solid var(--f16-amber);
+}
+
+.fs_cell.current u { color: #ffe6a8; }
+
+.fs_cell.current::before {
+    background: var(--f16-amber);
+    box-shadow: 0 0 0 1.5px #2a2000;
+}
+
+.fs_legend { color: var(--f16-text-dim); }
+.fs_key_no { background: #141e28; border-color: #1c2833; }
+
+/* ---------- 展示区浮层 ---------- */
+#panel_dropdown {
+    background: var(--f16-panel);
+    border-bottom: 2px solid var(--f16-border);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, .55);
+    color: var(--f16-text);
+}
+
+.perf_pick {
+    background: var(--f16-panel-2);
+    color: var(--f16-text);
+    border-color: var(--f16-border);
+}
+
+.perf_pick:hover {
+    background: var(--f16-panel-3);
+    border-color: var(--f16-accent);
+}
+
+.perf_pick.picked {
+    outline: 2px solid var(--f16-amber);
+    background: #24384c;
+}
+
+.perf_pick i { color: var(--f16-text-dim); }
+.perf_pick b { color: #0d1621; }
+
+.perf_card {
+    background: var(--f16-panel-2);
+    border-color: var(--f16-border);
+}
+
+.perf_head { color: var(--f16-text); }
+.perf_nick { color: var(--f16-text-dim); }
+.perf_state { color: var(--f16-cyan); }
+
+.perf_table th,
+.perf_table td {
+    border-color: var(--f16-border-lo);
+    color: var(--f16-text);
+}
+
+.perf_table thead th {
+    background: #101a24;
+    color: var(--f16-text-dim);
+}
+
+.perf_table .perf_row_head {
+    background: #101a24;
+    color: var(--f16-text);
+}
+
+.perf_cell { background: #1b2937; }
+.perf_cell.current { background: #5a4300; box-shadow: inset 0 0 0 1px var(--f16-amber); }
+.perf_cell.selected { background: #1d3b57; }
+.perf_mv { color: #cfe3f5; }
+.perf_alt { color: #6fd08c; }
+.perf_tn  { color: #e8a34a; }
+.perf_na  { color: #3f5163; }
+.perf_legend { color: var(--f16-text-dim); }
+
+.panel_empty { color: var(--f16-text-dim); }
+
+/* ---------- 高度表 ---------- */
+#altitude_strip {
+    background: rgba(19, 30, 41, .96);
+    border: 1px solid var(--f16-border);
+    box-shadow: 0 6px 22px rgba(0, 0, 0, .55);
+    color: var(--f16-text);
+}
+
+#altitude_strip .as_title {
+    color: var(--f16-text-dim);
+    border-bottom: 1px solid var(--f16-border-lo);
+}
+
+#altitude_strip .as_title {
+    background: #1b2937;
+    color: var(--f16-text-dim);
+    border-bottom: 1px solid var(--f16-border);
+}
+
+/* 每一态的背景都要显式写死。
+   旧规则里 .as_row:nth-child(odd) { background:#f2f7fa } 是浅色且没被主题覆盖，
+   #altitude_strip .as_row 又只设了边框不设背景 —— 于是奇数行白、偶数行透明，
+   在深色面板上就成了黑白条纹。 */
+#altitude_strip .as_row,
+#altitude_strip .as_row:nth-child(odd) {
+    background: transparent;
+    border-bottom-color: #16212c;
+}
+
+#altitude_strip .as_row.labeled {
+    background: #1b2937;
+    box-shadow: inset 0 1px 0 #2b3b4c;
+}
+
+#altitude_strip .as_row.pickable {
+    background: #16324a;
+}
+
+#altitude_strip .as_row.pickable:hover {
+    background: #1d3b57;
+}
+
+#altitude_strip .as_row.has_marks {
+    background: #2e2410;
+    box-shadow: inset 0 0 0 1px #6b5200;
+}
+
+#altitude_strip .as_num { color: #93a8bb; border-left-color: #2b3b4c; }
+#altitude_strip .as_row.labeled .as_num { color: var(--f16-text); border-left-color: #5d7a92; }
+#altitude_strip .as_row.has_marks .as_num { color: var(--f16-amber); border-left-color: var(--f16-amber); }
+#altitude_strip .as_row.pickable .as_num { border-left-color: var(--f16-accent); }
+#altitude_strip .as_row.has_marks .as_marks { border-left-color: var(--f16-amber); }
+#altitude_strip .as_mark.acted { opacity: .45; }
+#altitude_strip .as_mark.current { box-shadow: 0 0 0 2px var(--f16-amber); }
+
+/* ---------- 辅助表弹窗 ---------- */
+#charts_dialog {
+    background: var(--f16-panel);
+    border: 1px solid var(--f16-border);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, .6);
+    color: var(--f16-text);
+}
+
+#charts_dialog .dialog_header {
+    background: #101a24;
+    border-bottom: 1px solid var(--f16-border);
+    color: var(--f16-text);
+}
+
+#charts_dialog .dialog_x {
+    color: var(--f16-text-dim);
+}
+
+#charts_dialog .dialog_x:hover { color: var(--f16-red); }
+
+#charts_dialog table th { background: #101a24; color: var(--f16-text-dim); }
+#charts_dialog table td,
+#charts_dialog table th { border-color: var(--f16-border-lo); color: var(--f16-text); }
+#charts_dialog .dialog_hint { color: var(--f16-text-dim); }
+#charts_dialog h4 { color: var(--f16-amber); }
+
+/* ---------- 状态条 ---------- */
+footer#status {
+    background: var(--f16-status-bg);
+    color: var(--f16-status-fg);
+    border-top: 2px solid var(--f16-border);
+}
+
+/* ---------- 通用按钮（深色下的斜面按钮） ---------- */
+#action_bar button,
+#charts_dialog button,
+#panel_dropdown button {
+    color: var(--f16-text);
+}
+
+.ab_choice {
+    background: linear-gradient(180deg, #26384a 0%, #1d2b39 100%);
+    border: 1px solid var(--f16-border);
+    color: var(--f16-text);
+}
+
+.ab_choice:hover {
+    background: linear-gradient(180deg, #315068 0%, #253c52 100%);
+    border-color: var(--f16-accent);
+}
+
+.ab_choice.active {
+    background: #6b5200;
+    border-color: var(--f16-amber);
+    color: #ffe6a8;
+}
+
+/* ---------- 顶部操作按钮（header 的 #actions） ---------- */
+#actions button {
+    background: linear-gradient(180deg, #2f5f8c 0%, #24506f 100%);
+    border-color: #16324a;
+    color: #eaf4fc;
+}
+
+#actions button:hover { background: linear-gradient(180deg, #3a74a8 0%, #2b6085 100%); }
+#actions button:active { background: #1d4260; }
+#actions select { background: var(--f16-panel-2); color: var(--f16-text); border-color: var(--f16-border); }
+#actions .actions_empty { color: var(--f16-text-dim); }
+
+
+/* ==========================================================================
+   辅助表弹窗内部（跟着军事主题一起转深色）
+   原来只有外框是深色，里面的表格 / 说明块 / 方位示意图还是白的。
+   ========================================================================== */
+
+#charts_dialog .chart_section > h4,
+#charts_dialog h4 {
+    color: var(--f16-amber);
+}
+
+#charts_dialog p,
+#charts_dialog li {
+    color: var(--f16-text);
+}
+
+/* 表格 */
+#charts_dialog .chart_table thead th,
+#charts_dialog .chart_ref_table th {
+    background: #101a24;
+    color: var(--f16-text-dim);
+    border-color: var(--f16-border-lo);
+}
+
+#charts_dialog .chart_table tbody th {
+    background: #16222f;
+    color: var(--f16-accent);
+    border-color: var(--f16-border-lo);
+}
+
+#charts_dialog .chart_table td,
+#charts_dialog .chart_table tbody tr:nth-child(even) td.col_num,
+#charts_dialog .chart_ref_table td {
+    background: transparent;
+    color: var(--f16-text);
+    border-color: var(--f16-border-lo);
+}
+
+#charts_dialog .chart_table tbody tr:nth-child(even) td {
+    background: #131e29;
+}
+
+/* 流程表里的规则号徽章 */
+#charts_dialog .chart_flow li em {
+    color: #9fd0f5;
+    background: #1d3b57;
+    border: 1px solid #2b5b80;
+}
+
+/* 说明块 */
+#charts_dialog .chart_usage,
+#charts_dialog .chart_ref,
+#charts_dialog .aspect_wrap {
+    background: #131e29;
+    border-color: var(--f16-border-lo);
+    color: var(--f16-text);
+}
+
+#charts_dialog .chart_usage_title {
+    color: var(--f16-amber);
+}
+
+#charts_dialog .chart_verdict {
+    background: #16222f;
+    color: var(--f16-text);
+    border-color: var(--f16-border);
+}
+
+/* 判定结果徽章：保留语义色，改成深底可读版 */
+#charts_dialog .v_kill   { background: #8f2a1e; color: #ffd9d2; }
+#charts_dialog .v_damage { background: #8a5200; color: #ffe6b8; }
+#charts_dialog .v_miss   { background: #3a4653; color: #cbd9e6; }
+
+#charts_dialog .chart_note,
+#charts_dialog .chart_ref_title,
+#charts_dialog .dialog_hint {
+    color: var(--f16-text-dim);
+}
+
+#charts_dialog .chart_empty {
+    color: var(--f16-text-dim);
+}
+
+/* ---------- 方位示意图（规则 12.1-4 的六个方向） ---------- */
+/* 配色是语义色，不能随意换。这里只把它调成深色底上的可读版本：
+     绿 = 前方    橙 = 后方侧面    红 = 后方    灰 = 前方侧面 / 不可发射 */
+.aspect_hex { stroke: #44586c; }
+
+.az_front      { fill: #2f6b45; }
+.az_front_side { fill: #35414d; }
+.az_rear_side  { fill: #8a5a20; }
+.az_rear       { fill: #8a3a30; }
+.az_none       { fill: #2a343f; }
+.az_center     { fill: #22303d; stroke: #7f96a8; stroke-width: 2.4; }
+
+.aspect_nose { fill: #9fb3c6; }
+
+.aspect_label      { fill: #dde8f2; }
+.aspect_label.l_rear  { fill: #ff9a86; }
+.aspect_label.l_front { fill: #7ee0a0; }
+.aspect_label.l_side  { fill: #9fb3c6; }
+
+.aspect_chip.az_front      { background: #2f6b45; }
+.aspect_chip.az_front_side { background: #35414d; }
+.aspect_chip.az_rear_side  { background: #8a5a20; }
+.aspect_chip.az_rear       { background: #8a3a30; }
+.aspect_chip.az_none       { background: #2a343f; }
+
+.aspect_legend_text,
+.aspect_caption { color: var(--f16-text-dim); }
+
+.aspect_chip { border-color: #44586c; }
+
+/* ---------- 顶部操作按钮区 ---------- */
+header #prompt,
+header .prompt {
+    color: var(--f16-text);
+}
+
+
+/* ==========================================================================
+   窄屏收尾覆盖（必须放在文件最后）
+   媒体查询不增加特异性，写在中间会被后面同选择器的规则压掉
+   （例如后面的 #altitude_strip { width: 108px } 就赢过媒体查询里的 82px）。
+   ========================================================================== */
+@media (max-width: 900px) {
+    #altitude_strip {
+        width: 82px;
+        left: 4px;
+    }
+
+    #altitude_strip .as_num {
+        flex: 0 0 20px;
+        font-size: 12px;
+    }
+
+    /* 顶栏按钮允许换行，避免被挤出屏幕 */
+    header,
+    #toolbar {
+        flex-wrap: wrap;
+    }
+}
+
+
+/* ==========================================================================
+   平台的回合回看面板（前进 / 后退 / 回看）
+   client.js 把它 appendChild 到 body，并用 grid-column:2 / grid-row:3 定位。
+   平台默认 body 是 3 行，第 3 行就是底行 -> 右下角。
+   本模块原来把 body 改成 4 行，第 3 行变成了地图/侧边栏那一行，
+   于是回看按钮落进侧边栏的格子里，压在侧边栏上面。
+   行数已经改回 3，这里再把配色对齐主题。
+   ========================================================================== */
+
+/* 只在宽屏接管定位。平台在 <=800px 时把回看面板移到左下角
+   （grid-column: 1），那条媒体查询写在 client.css 里，
+   而 play.css 后加载 —— 不限范围的话这里会把平台的窄屏布局压掉。 */
+@media (min-width: 801px) {
+    #replay_panel {
+        grid-column: 2;
+        grid-row: 3;
+    }
+}
+
+#replay_panel {
+    background-color: var(--f16-panel-2);
+    border-top: 1px solid var(--f16-border);
+    border-left: 1px solid var(--f16-border);
+}
+
+/* 平台的箭头是黑色 SVG（/images/gui_arrow_*.svg），
+   放在深色面板上等于隐形。反白 + 提亮。
+   filter 作用在整个元素上，会连背景色一起反，
+   所以底色用透明、靠 hover 的 filter 变化来反馈。 */
+#replay_panel .replay_button {
+    background-color: transparent;
+    filter: invert(1) brightness(1.35);
+    opacity: .62;
+    transition: opacity .12s, filter .12s;
+}
+
+#replay_panel .replay_button:hover {
+    background-color: transparent;
+    filter: invert(1) brightness(1.9);
+    opacity: 1;
+}
+
+#replay_panel .replay_button:active {
+    background-color: transparent;
+    filter: invert(1) brightness(2.4);
+    opacity: 1;
+}
+
+/* 平台默认的 hover 底色是浅色（#fffc），在深色面板上会闪一块白，
+   而且会被 filter 反成黑。统一压掉。 */
+#replay_panel .replay_button:hover,
+#replay_panel .replay_button:active {
+    background-image: inherit;
+}
+
+
+/* ==========================================================================
+   自动定位 + 底部留白（2026-10-13）
+   --------------------------------------------------------------------------
+   三张图竖着拼起来 2230px 高，可视区只有 800 多。再加上悬浮操作面板压在
+   main 底部（12,774 902x80），地图每一屏最下面那 80px 是看不见的 ——
+   落在那一行的算子玩家会以为"没渲染出来"。
+   给 main 补一段底部内边距，让最后一行能滚到面板上方；
+   具体滚到哪里由 play.js 的 focusCurrentAircraft() 决定。
+   ========================================================================== */
+main {
+    padding-bottom: 104px;
+    box-sizing: border-box;
+}
+
+
+/* ==========================================================================
+   浅色模式（2026-10-13）
+   --------------------------------------------------------------------------
+   做法：**附加式覆盖**，不改上面任何一条深色规则。
+   深色是默认（:root 那一份调色板），加上 html[data-f16-theme="light"] 就切浅色。
+   开关在顶栏齿轮菜单里，选择存 localStorage（key: f16-rtt/theme）。
+
+   为什么不用 filter: invert 一把梭：地图底图、飞机剪影、云层都是照片/位图，
+   反相之后全都变形，只有逐条换色才是对的。
+   ========================================================================== */
+
+html[data-f16-theme="light"] {
+    --f16-bg:        #eef2f6;
+    --f16-panel:     #ffffff;
+    --f16-panel-2:   #f4f7fa;
+    --f16-panel-3:   #e8eef4;
+    --f16-border:    #c2cdd6;
+    --f16-border-lo: #dde5ec;
+    --f16-text:      #1b2733;
+    --f16-text-dim:  #5c6b78;
+    --f16-accent:    #2b6cb0;
+    --f16-blue:      #2f6fb5;
+    --f16-red:       #c0392b;
+    --f16-amber:     #b8860b;
+    --f16-cyan:      #1a7f9e;
+    --f16-status-bg: #2c3e50;
+    --f16-status-fg: #e8eef3;
+}
+
+/* ---------- 顶栏 ---------- */
+html[data-f16-theme="light"] header {
+    background: linear-gradient(180deg, #f8fafc 0%, #e6edf4 100%);
+    border-bottom: 2px solid var(--f16-amber);
+    box-shadow: 0 2px 8px rgba(20, 40, 60, .14);
+}
+
+/* 平台的工具栏图标是黑色 SVG，深色模式要反白，浅色模式必须还原 */
+html[data-f16-theme="light"] #toolbar img,
+html[data-f16-theme="light"] #toolbar summary img,
+html[data-f16-theme="light"] header details menu img {
+    filter: none;
+    opacity: .82;
+}
+
+html[data-f16-theme="light"] header summary:hover,
+html[data-f16-theme="light"] #toolbar button:hover { background-color: rgba(0, 0, 0, .06); }
+
+html[data-f16-theme="light"] #toolbar button.active,
+html[data-f16-theme="light"] #toolbar .panel_btn.active {
+    background-color: rgba(184, 134, 11, .16);
+    box-shadow: inset 0 -3px 0 var(--f16-amber);
+}
+
+/* 平台的下拉菜单（公共元素）—— 浅色下回到白底深字 */
+html[data-f16-theme="light"] header details menu {
+    background-color: #ffffff;
+    border-color: var(--f16-border);
+    color: var(--f16-text);
+    box-shadow: 0 6px 18px rgba(20, 40, 60, .18);
+}
+html[data-f16-theme="light"] header details menu li,
+html[data-f16-theme="light"] header details menu li a,
+html[data-f16-theme="light"] header details menu li label { color: var(--f16-text); }
+html[data-f16-theme="light"] header details menu li:hover,
+html[data-f16-theme="light"] header details menu li:hover a,
+html[data-f16-theme="light"] header details menu li:hover label {
+    background-color: rgba(184, 134, 11, .14);
+    color: #7a5800;
+}
+html[data-f16-theme="light"] header details menu li.title {
+    background-color: rgba(184, 134, 11, .10);
+    color: var(--f16-text-dim);
+}
+html[data-f16-theme="light"] header details menu li.separator { border-top-color: var(--f16-border); }
+
+/* ---------- 侧边栏 ---------- */
+html[data-f16-theme="light"] #roles .role {
+    background: var(--f16-panel-2);
+    border-color: var(--f16-border);
+    color: var(--f16-text);
+}
+html[data-f16-theme="light"] #roles .role.active {
+    background: #dceafa;
+    box-shadow: inset 0 0 0 1px #7ba7d4;
+}
+html[data-f16-theme="light"] #role_Blue .role_name span { color: #2f6fb5; }
+html[data-f16-theme="light"] #role_Red  .role_name span { color: #c0392b; }
+
+html[data-f16-theme="light"] #turn_info { background: #ffffff; }
+html[data-f16-theme="light"] .turn_bar { background: #dde5ec; }
+html[data-f16-theme="light"] .turn_bar i { background: var(--f16-accent); }
+html[data-f16-theme="light"] .turn_v.side-blue { color: #2f6fb5; }
+html[data-f16-theme="light"] .turn_v.side-red  { color: #c0392b; }
+
+html[data-f16-theme="light"] .ti_unit { border-bottom-color: var(--f16-border-lo); }
+html[data-f16-theme="light"] .ti_unit.current {
+    background: #dceafa;
+    box-shadow: inset 0 0 0 1px #7ba7d4;
+}
+html[data-f16-theme="light"] .ti_unit.current .ti_name { color: #14324f; }
+html[data-f16-theme="light"] .ti_unit.current .ti_hex  { color: #4a5c6b; }
+html[data-f16-theme="light"] .ti_unit.current .ti_alt  { color: #2b3b4a; }
+html[data-f16-theme="light"] .ti_unit.current .ti_hdg  { color: #4a5c6b; }
+html[data-f16-theme="light"] .ti_unit.side-blue .ti_no { color: #2f6fb5; }
+html[data-f16-theme="light"] .ti_unit.side-red  .ti_no { color: #c0392b; }
+
+html[data-f16-theme="light"] #log {
+    background: #fbfcfd;
+    scrollbar-color: #b6c3ce transparent;
+}
+html[data-f16-theme="light"] #log > * { border-bottom-color: #e6ecf1; }
+html[data-f16-theme="light"] #log > .log_move { background: #eef4fa; color: #8a5a00; }
+html[data-f16-theme="light"] #log > .log_move:first-child { border-top-color: #d5e0ea; }
+
+html[data-f16-theme="light"] footer#status {
+    background: var(--f16-status-bg);
+    color: var(--f16-status-fg);
+}
+
+/* ---------- 操作面板 ---------- */
+html[data-f16-theme="light"] #action_bar {
+    background: linear-gradient(180deg, #ffffff 0%, #f2f6fa 100%);
+    border-color: var(--f16-border);
+    box-shadow: 0 8px 24px rgba(20, 40, 60, .18);
+}
+html[data-f16-theme="light"] .ab_head {
+    background: linear-gradient(180deg, #eef3f8 0%, #e2eaf1 100%);
+    border-bottom-color: var(--f16-border);
+    color: var(--f16-text);
+}
+html[data-f16-theme="light"] .ab_action {
+    background: linear-gradient(180deg, #ffffff 0%, #eef3f8 100%);
+    border-color: var(--f16-border);
+    color: var(--f16-text);
+}
+html[data-f16-theme="light"] .ab_action:hover {
+    background: linear-gradient(180deg, #eaf3fd 0%, #dceafa 100%);
+    border-color: #7ba7d4;
+}
+html[data-f16-theme="light"] .ab_choice {
+    background: linear-gradient(180deg, #ffffff 0%, #eef3f8 100%);
+    border-color: var(--f16-border);
+    color: var(--f16-text);
+}
+html[data-f16-theme="light"] .ab_choice:hover {
+    background: linear-gradient(180deg, #eaf3fd 0%, #dceafa 100%);
+    border-color: #7ba7d4;
+}
+html[data-f16-theme="light"] .ab_choice.active {
+    background: var(--f16-amber);
+    border-color: #8a6500;
+    color: #ffffff;
+}
+
+/* ---------- 飞行状态表（操纵杆）---------- */
+html[data-f16-theme="light"] .fs_cell {
+    background: #ffffff;
+    color: #2b3b4a;
+    border-color: #c2cdd6 #aab8c4 #aab8c4 #c2cdd6;
+    outline-color: #dde5ec;
+}
+html[data-f16-theme="light"] .fs_cell i { color: #3b4d5d; }
+html[data-f16-theme="light"] .fs_cell u { color: #8a5a00; }
+
+html[data-f16-theme="light"] .fs_cell.unreachable {
+    background: #eef1f4;
+    color: #9aa8b4;
+    border-color: #dde3e9 #cfd7de #cfd7de #dde3e9;
+    outline-color: #e4e9ee;
+}
+html[data-f16-theme="light"] .fs_cell.unreachable u { color: #a8b4be; }
+
+html[data-f16-theme="light"] .fs_cell.selectable {
+    background: #d6e9fb;
+    color: #14324f;
+    border-color: #7ba7d4 #a9c9e6 #a9c9e6 #7ba7d4;
+}
+html[data-f16-theme="light"] .fs_cell.selectable u { color: #1c5c96; }
+html[data-f16-theme="light"] .fs_cell.selectable:hover { background: #bcd9f5; }
+
+html[data-f16-theme="light"] .fs_cell.current {
+    background: #ffe9a8;
+    color: #5a4300;
+    border-color: #b8860b #d8b24a #d8b24a #b8860b;
+}
+html[data-f16-theme="light"] .fs_cell.current u { color: #7a5800; }
+html[data-f16-theme="light"] .fs_cell.current::before { box-shadow: 0 0 0 1.5px #d8b24a; }
+
+html[data-f16-theme="light"] .fs_key_no { background: #eef3f8; border-color: #c2cdd6; color: var(--f16-text); }
+
+/* ---------- 面板下拉 ---------- */
+html[data-f16-theme="light"] #panel_dropdown {
+    background: var(--f16-panel);
+    border-color: var(--f16-border);
+    box-shadow: 0 10px 28px rgba(20, 40, 60, .20);
+}
+html[data-f16-theme="light"] .perf_pick.picked { background: #d6e9fb; }
+html[data-f16-theme="light"] .perf_pick.picked b { color: #14324f; }
+html[data-f16-theme="light"] .perf_table thead th { background: #eef3f8; }
+html[data-f16-theme="light"] .perf_table .perf_row_head { background: #eef3f8; }
+html[data-f16-theme="light"] .perf_cell { background: #ffffff; }
+html[data-f16-theme="light"] .perf_cell.current { background: #ffe9a8; box-shadow: inset 0 0 0 1px #b8860b; }
+html[data-f16-theme="light"] .perf_cell.selected { background: #d6e9fb; }
+html[data-f16-theme="light"] .perf_mv { color: #1c5c96; }
+html[data-f16-theme="light"] .perf_alt { color: #1f7a45; }
+html[data-f16-theme="light"] .perf_tn  { color: #a35c00; }
+html[data-f16-theme="light"] .perf_na  { color: #b6c3ce; }
+
+/* ---------- 高度表 ---------- */
+html[data-f16-theme="light"] #altitude_strip {
+    background: rgba(255, 255, 255, .97);
+    border-color: var(--f16-border);
+    box-shadow: 0 6px 22px rgba(20, 40, 60, .18);
+}
+html[data-f16-theme="light"] #altitude_strip .as_title {
+    background: #eef3f8;
+    border-bottom-color: var(--f16-border);
+    color: var(--f16-text);
+}
+html[data-f16-theme="light"] #altitude_strip .as_row {
+    background: #ffffff;
+    border-bottom-color: #eef2f6;
+}
+html[data-f16-theme="light"] #altitude_strip .as_row:nth-child(odd) {
+    background: #f6f9fb;
+    border-bottom-color: #eef2f6;
+}
+html[data-f16-theme="light"] #altitude_strip .as_row.labeled {
+    background: #eef3f8;
+    box-shadow: inset 0 1px 0 #dde5ec;
+}
+html[data-f16-theme="light"] #altitude_strip .as_row.pickable { background: #d6e9fb; }
+html[data-f16-theme="light"] #altitude_strip .as_row.pickable:hover { background: #bcd9f5; }
+html[data-f16-theme="light"] #altitude_strip .as_row.has_marks {
+    background: #fff4d6;
+    box-shadow: inset 0 0 0 1px #d8b24a;
+}
+html[data-f16-theme="light"] .as_num { color: var(--f16-text-dim); border-left-color: #dde5ec; }
+html[data-f16-theme="light"] #altitude_strip .as_row.labeled .as_num { color: var(--f16-text); }
+
+/* ---------- 图表对话框 ---------- */
+html[data-f16-theme="light"] #charts_dialog {
+    background: var(--f16-panel);
+    border-color: var(--f16-border);
+    box-shadow: 0 16px 40px rgba(20, 40, 60, .22);
+}
+html[data-f16-theme="light"] #charts_dialog .dialog_header {
+    background: #eef3f8;
+    border-bottom-color: var(--f16-border);
+    color: var(--f16-text);
+}
+html[data-f16-theme="light"] #charts_dialog table th { background: #eef3f8; color: var(--f16-text-dim); }
+html[data-f16-theme="light"] #charts_dialog .chart_ref_table th { background: #eef3f8; }
+html[data-f16-theme="light"] #charts_dialog .chart_table tbody th { background: #f6f9fb; }
+html[data-f16-theme="light"] #charts_dialog .chart_table tbody tr:nth-child(even) td { background: #f8fafc; }
+html[data-f16-theme="light"] #charts_dialog .chart_flow li em { color: #1c5c96; background: #d6e9fb; border: 1px solid #7ba7d4; }
+html[data-f16-theme="light"] #charts_dialog .aspect_wrap { background: #f6f9fb; }
+html[data-f16-theme="light"] #charts_dialog .chart_verdict { background: #ffffff; }
+html[data-f16-theme="light"] #charts_dialog .v_kill   { background: #c0392b; color: #ffffff; }
+html[data-f16-theme="light"] #charts_dialog .v_damage { background: #b8860b; color: #ffffff; }
+html[data-f16-theme="light"] #charts_dialog .v_miss   { background: #7b8b99; color: #ffffff; }
+html[data-f16-theme="light"] .aspect_hex { stroke: #9aa8b4; }
+html[data-f16-theme="light"] .az_front      { fill: #7fc79a; }
+html[data-f16-theme="light"] .az_front_side { fill: #b9c4ce; }
+html[data-f16-theme="light"] .az_rear_side  { fill: #e8b46a; }
+html[data-f16-theme="light"] .az_rear       { fill: #e08a7e; }
+html[data-f16-theme="light"] .az_none       { fill: #dfe5ea; }
+html[data-f16-theme="light"] .az_center     { fill: #ffffff; stroke: #6b7c8b; }
+html[data-f16-theme="light"] .aspect_nose   { fill: #4a5c6b; }
+html[data-f16-theme="light"] .aspect_label       { fill: #1b2733; }
+html[data-f16-theme="light"] .aspect_label.l_rear  { fill: #a8442f; }
+html[data-f16-theme="light"] .aspect_label.l_front { fill: #1f7a45; }
+html[data-f16-theme="light"] .aspect_label.l_side  { fill: #4a5c6b; }
+html[data-f16-theme="light"] .aspect_chip.az_front      { background: #7fc79a; }
+html[data-f16-theme="light"] .aspect_chip.az_front_side { background: #b9c4ce; }
+html[data-f16-theme="light"] .aspect_chip.az_rear_side  { background: #e8b46a; }
+html[data-f16-theme="light"] .aspect_chip.az_rear       { background: #e08a7e; }
+html[data-f16-theme="light"] .aspect_chip.az_none       { background: #dfe5ea; }
+html[data-f16-theme="light"] .aspect_chip { border-color: #9aa8b4; }
+
+/* ---------- 回看面板（平台的公共元素）---------- */
+html[data-f16-theme="light"] #replay_panel {
+    background-color: #eef3f8;
+    border-top: 1px solid var(--f16-border);
+    border-left: 1px solid var(--f16-border);
+}
+/* 深色模式下这几颗按钮被 invert 提亮过，浅色下停止反相、改成压暗 */
+html[data-f16-theme="light"] #replay_panel .replay_button {
+    filter: none;
+    opacity: .55;
+}
+html[data-f16-theme="light"] #replay_panel .replay_button:hover {
+    filter: none;
+    opacity: .95;
+    background-color: rgba(0, 0, 0, .08);
+}
+html[data-f16-theme="light"] #replay_panel .replay_button:active {
+    filter: none;
+    opacity: 1;
+    background-color: rgba(0, 0, 0, .16);
+}
+
+/* ---------- 地图：格号与边框在浅色底上要加深 ---------- */
+html[data-f16-theme="light"] .hex-label {
+    fill: #21313f;
+    stroke: rgba(255, 255, 255, .95);
+}
+html[data-f16-theme="light"] .map-boundary { stroke: rgba(20, 45, 66, .42); }
+html[data-f16-theme="light"] .map-seam { stroke: rgba(20, 45, 66, .30); }
+
+/* ---------- 按钮/输入兜底：平台默认样式在浅色下本来就对 ---------- */
+html[data-f16-theme="light"] #actions button {
+    background: linear-gradient(180deg, #3f86c4 0%, #2f6fb5 100%);
+    border-color: #245a94;
+    color: #ffffff;
+}
+html[data-f16-theme="light"] #actions button:hover { background: linear-gradient(180deg, #4a95d6 0%, #3a7cc4 100%); }
+html[data-f16-theme="light"] #actions button:active { background: #2a629f; }
+
+/* ==========================================================================
+   战报结构化（2026-10-13）
+   --------------------------------------------------------------------------
+   一行战报拆成 [分类标签] [主体] 两段，并把三样复盘时真正要看的东西单独染色：
+     骰子点数   .lg_dice
+     格号       .lg_hex
+     判定结果   .lg_res
+   分类标签按动作类型分色（移动/导弹/航炮/雷达/判定…），扫一眼就知道发生了什么。
+   ========================================================================== */
+#log .log_row {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 3px 0;
+    line-height: 1.5;
+}
+
+#log .lg_tag {
+    flex: none;
+    min-width: 34px;
+    padding: 1px 5px;
+    border-radius: 3px;
+    font-size: 11px;
+    font-weight: 700;
+    text-align: center;
+    background: #253546;
+    color: #93a8bb;
+    letter-spacing: .5px;
+}
+
+#log .lg_body { flex: 1 1 auto; word-break: break-word; }
+
+#log .k-turn   .lg_tag { background: #2c3e50; color: #cfd8e3; }
+#log .k-order  .lg_tag { background: #34495e; color: #cfd8e3; }
+#log .k-deploy .lg_tag { background: #1f5c3a; color: #b9f0d0; }
+#log .k-move   .lg_tag { background: #1d4b73; color: #bfe0ff; }
+#log .k-state  .lg_tag { background: #3d3a63; color: #d5d0ff; }
+#log .k-alt    .lg_tag { background: #2f5a63; color: #bfeaf2; }
+#log .k-rh     .lg_tag { background: #6b3a12; color: #ffd9a8; }
+#log .k-hs     .lg_tag { background: #6b5212; color: #ffe9a8; }
+#log .k-gun    .lg_tag { background: #6b2a20; color: #ffc9bd; }
+#log .k-radar  .lg_tag { background: #1d5a6b; color: #b8f0ff; }
+#log .k-roll   .lg_tag { background: #4a3a6b; color: #ded0ff; }
+#log .k-clear  .lg_tag { background: #3a4653; color: #cfd8e3; }
+#log .k-special .lg_tag { background: #5a4320; color: #ffe0a8; }
+#log .k-end    .lg_tag { background: #7a1f1f; color: #ffd5d5; }
+
+#log .lg_dice {
+    display: inline-block;
+    padding: 0 5px;
+    margin: 0 1px;
+    border-radius: 3px;
+    font-family: var(--f16-mono);
+    font-size: 12px;
+    font-weight: 700;
+    background: #ffffff;
+    color: #10161d;
+}
+
+#log .lg_hex {
+    font-family: var(--f16-mono);
+    font-style: normal;
+    font-size: 12px;
+    font-weight: 700;
+    color: #46c7e8;
+    letter-spacing: .3px;
+}
+
+#log .lg_num { font-family: var(--f16-mono); font-weight: 700; color: #ffb700; }
+
+#log .lg_res { padding: 0 4px; border-radius: 3px; font-weight: 700; }
+#log .r-kill   { background: #8f2a1e; color: #ffe0da; }
+#log .r-damage { background: #8a5200; color: #ffe9c4; }
+#log .r-ok     { background: #1f6b45; color: #d4ffe8; }
+#log .r-fail,
+#log .r-miss   { background: #3a4653; color: #dbe3ea; }
+
+#log > .log_row.log_move { background: #1b2a39; }
+
+html[data-f16-theme="light"] #log .lg_dice { background: #21313f; color: #ffffff; }
+html[data-f16-theme="light"] #log .lg_hex { color: #1a7f9e; }
+html[data-f16-theme="light"] #log .lg_num { color: #8a5a00; }
+html[data-f16-theme="light"] #log .lg_tag { color: #ffffff; }
+html[data-f16-theme="light"] #log .r-kill   { background: #c0392b; color: #ffffff; }
+html[data-f16-theme="light"] #log .r-damage { background: #b8860b; color: #ffffff; }
+html[data-f16-theme="light"] #log .r-ok     { background: #1f7a45; color: #ffffff; }
+html[data-f16-theme="light"] #log .r-fail,
+html[data-f16-theme="light"] #log .r-miss   { background: #7b8b99; color: #ffffff; }
+
+header details menu li.f16_theme_item { font-variant-numeric: tabular-nums; }

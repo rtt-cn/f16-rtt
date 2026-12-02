@@ -1,0 +1,239 @@
+"use strict"
+
+const geometry = require("./map-geometry.js")
+const data = require("../data.js")
+
+function clone(value) { return JSON.parse(JSON.stringify(value)) }
+function sideRole(config, side) {
+    if (!config?.roles || !config.roles[side]) throw new RangeError("Unknown scenario side: " + side)
+    return config.roles[side]
+}
+// 剧本的初期配置约束。
+//
+// 书里每个剧本的「初期配置」写法差别很大：
+//   「全机在第 1 回合从地图 A 的任意边缘进入」
+//   「全机放置于地图 A 边缘 3 格以内。机头方向必须朝向地图指北针的 3 方向」
+//   「全机从地图 A 的左侧（格子 00XX 列）开始 5 格以内配置」
+//   「格子列 00XX~15XX 的任意格配置」
+//   「2 机放置在地图 A 中心同一格（大致）上」
+//   「必须距离 F-86 5 格以上」
+// 所以约束是**一组可组合的条件**，而不是一个 zone 枚举。
+// 下面这些都返回「候选格号的集合」，逐条求交。
+
+// zone 参数保留（"anywhere" / "edge"），老调用方还在用。
+// 新增的组合约束走 buildDeploymentPredicates，这里是它的基础集合。
+function allPaperHexes(zone = "anywhere") {
+    const result = []
+    for (let column = 1; column <= data.map_spec.columns; column++) {
+        for (let row = 1; row <= data.map_spec.rows_per_map; row++) {
+            if (zone === "edge" && column !== 1 && column !== data.map_spec.columns && row !== 1 && row !== data.map_spec.rows_per_map) continue
+            result.push(geometry.formatPaperHex(column, row))
+        }
+    }
+    return result
+}
+
+function parseHex(code) {
+    const column = Number(code.slice(0, 2))
+    const row = Number(code.slice(2, 4))
+    return { column, row }
+}
+
+// 「任意边缘进入」：四条边上的完全格。半格不算 —— 那是图外。
+function isEdgeHex(code) {
+    const { column, row } = parseHex(code)
+    return column === 1 || column === data.map_spec.columns || row === 1 || row === data.map_spec.rows_per_map
+}
+
+function buildDeploymentPredicates(rule, unit, game) {
+    const checks = []
+    const zone = rule.zone || "anywhere"
+
+    // zone: anywhere / edge / edge:left / edge:right / edge:top / edge:bottom
+    // 「左侧（格子 00XX 列）」= 列 1；「右侧」= 最后一列。
+    if (zone.startsWith("edge:")) {
+        const side = zone.slice(5)
+        checks.push(code => isEdgeHex(code))
+        if (side === "left") checks.push(code => parseHex(code).column === 1)
+        else if (side === "right") checks.push(code => parseHex(code).column === data.map_spec.columns)
+        else if (side === "top") checks.push(code => parseHex(code).row === 1)
+        else if (side === "bottom") checks.push(code => parseHex(code).row === data.map_spec.rows_per_map)
+        if (side !== "left" && side !== "right" && side !== "top" && side !== "bottom")
+            throw new RangeError("Unknown deployment edge: " + side)
+    } else if (zone !== "anywhere" && zone !== "edge") {
+        throw new RangeError("Unknown deployment zone: " + zone)
+    }
+
+    // 「放置于地图A边缘3格以内」：离最近的地图边不超过 N 格。
+    // 注意这和 zone:"edge" 不同 —— 后者只在边缘那一圈完全格上，
+    // 而「边缘3格以内」是沿着四条边的一整条带。
+    if (Number.isInteger(rule.edgeWithin)) {
+        checks.push(code => {
+            const { column, row } = parseHex(code)
+            const distance = Math.min(column - 1, data.map_spec.columns - column, row - 1, data.map_spec.rows_per_map - row)
+            return distance <= rule.edgeWithin
+        })
+    }
+
+    // 「格子列 00XX~15XX」这类列范围。用的是纸面列号（1 起）。
+    if (Number.isInteger(rule.columnMin)) checks.push(code => parseHex(code).column >= rule.columnMin)
+    if (Number.isInteger(rule.columnMax)) checks.push(code => parseHex(code).column <= rule.columnMax)
+    if (Number.isInteger(rule.columnFromLeftWithin))
+        checks.push(code => parseHex(code).column <= rule.columnFromLeftWithin)
+    if (Number.isInteger(rule.columnFromRightWithin))
+        checks.push(code => parseHex(code).column >= data.map_spec.columns - rule.columnFromRightWithin + 1)
+
+    // 「地图 A 的中心位置」「边缘 3 格以内」这类以某点为圆心的范围。
+    if (Number.isInteger(rule.centerWithin)) {
+        const centerColumn = (data.map_spec.columns + 1) / 2
+        const centerRow = (data.map_spec.rows_per_map + 1) / 2
+        checks.push(code => {
+            const { column, row } = parseHex(code)
+            return geometry.hexDistance(geometry.paperHexToLogical(rule.mapIndex || 0, geometry.formatPaperHex(Math.round(centerColumn), Math.round(centerRow))),
+                geometry.paperHexToLogical(rule.mapIndex || 0, code)) <= rule.centerWithin
+        })
+    }
+
+    return checks
+}
+
+function deploymentHexes(game, unit) {
+    const rule = unit.deploymentRule || { mapIndex: 0, zone: "anywhere" }
+    if (!Number.isInteger(rule.mapIndex) || rule.mapIndex < 0 || rule.mapIndex >= game.mapCount)
+        throw new RangeError("Deployment mapIndex is outside the scenario maps")
+
+    // "edge" 走 allPaperHexes 的快路径；"edge:left" 这类细分再叠谓词。
+    const base = rule.zone === "edge" ? "edge" : "anywhere"
+    const checks = buildDeploymentPredicates(rule, unit, game)
+
+    return allPaperHexes(base).filter(code => {
+        if (!checks.every(check => check(code))) return false
+
+        const position = geometry.paperHexToLogical(rule.mapIndex, code)
+
+        // 同格只能有一架
+        if (game.aircraft.some(other => other.deployed && other.position && geometry.hexDistance(position, other.position) === 0)) return false
+
+        // 「必须距离 XX 5 格以上」
+        if (Number.isInteger(rule.minimumEnemyDistance)) {
+            const enemies = game.aircraft.filter(other => other.owner !== unit.owner && other.deployed && other.position)
+            if (!enemies.every(enemy => geometry.hexDistance(position, enemy.position) >= rule.minimumEnemyDistance)) return false
+        }
+
+        // 「与相邻飞机必须相距 3 格以内」「2 机同格」「2 机同向 3 格以内」
+        // 软约束：第一架没有友机可参照，就直接通过。
+        if (Number.isInteger(rule.friendlyWithin)) {
+            const friends = game.aircraft.filter(other => other !== unit && other.owner === unit.owner && other.deployed && other.position)
+            if (friends.length && !friends.every(friend => geometry.hexDistance(position, friend.position) <= rule.friendlyWithin)) return false
+        }
+
+        return true
+    })
+}
+
+function rollTotal(spec, random) {
+    if (!spec || !["shared_roll", "per_unit_roll"].includes(spec.mode)) throw new TypeError("Unknown altitude mode")
+    if (!Number.isInteger(spec.dice) || spec.dice < 1 || !Number.isInteger(spec.sides) || spec.sides < 2 || !Number.isInteger(spec.modifier))
+        throw new TypeError("Invalid altitude roll")
+    let total = spec.modifier
+    for (let i = 0; i < spec.dice; i++) total += random(spec.sides) + 1
+    return total
+}
+function altitudeChoices(spec) {
+    if (!Number.isInteger(spec.min) || !Number.isInteger(spec.max) || spec.min > spec.max) throw new TypeError("Invalid altitude choice range")
+    return Array.from({ length: spec.max - spec.min + 1 }, (_, index) => spec.min + index)
+}
+const altitudeBounds = require("../data.js").altitude
+
+function buildRoster(config, random, makeUnit) {
+    if (!config || !Array.isArray(config.forces) || !config.forces.length) throw new TypeError("Scenario forces are required")
+    const units = [], altitudeLog = []
+    let nextId = 0
+    for (const force of config.forces) {
+        const owner = sideRole(config, force.side)
+        if (!Number.isInteger(force.count) || force.count < 1) throw new TypeError("Force count must be positive")
+        const choices = force.altitude.mode === "choice" ? altitudeChoices(force.altitude) : null
+        const shared = force.altitude.mode === "shared_roll" ? rollTotal(force.altitude, random) : null
+        // 剧本里有些高度是**写死**的（"2 机都为 40"），既不是掷骰也不是自选。
+        // 书上的高度可能超出本实现的高度表范围（data.altitude 是 0~37），
+        // 遇到就越界夹取并在 altitudeLog 里标出来，方便回头核高度表范围。
+        const fixed = force.altitude.mode === "fixed" && Number.isInteger(force.altitude.level) ? force.altitude.level : null
+        if (fixed !== null && (fixed < altitudeBounds.min || fixed > altitudeBounds.max))
+            console.warn("Scenario altitude " + fixed + " 超出高度表 " + altitudeBounds.min + "~" + altitudeBounds.max + "，已夹取")
+        for (let index = 0; index < force.count; index++) {
+            let altitude = fixed !== null ? fixed
+                : choices ? choices[0]
+                : shared === null ? rollTotal(force.altitude, random) : shared
+            if (Number.isInteger(altitude)) altitude = Math.min(Math.max(altitudeBounds.min, altitude), altitudeBounds.max)
+            const unit = makeUnit(nextId++, owner, force.aircraftType, "0101", altitude, 0)
+            unit.position = null; unit.heading = null; unit.deployed = false
+            unit.scenarioSide = force.side; unit.forceIndex = index
+            unit.entryTurn = Number.isInteger(force.entryTurn) ? force.entryTurn : 1
+            unit.deploymentRule = clone(force.deployment)
+            unit.initialAltitudeOptions = choices ? [...choices] : null
+            if (force.variant) {
+                unit.scenarioAircraftId = force.variant.id || force.aircraftType
+                if (force.variant.nameZh) unit.name.zh = force.variant.nameZh
+                if (force.variant.nameEn) unit.name.en = force.variant.nameEn
+            }
+            unit.weapons = { hs: null, rh: null }; unit.ammo.hs = 0; unit.ammo.rh = 0
+            for (const kind of ["hs", "rh"]) if (force.weapons?.[kind]) {
+                unit.weapons[kind] = clone(force.weapons[kind]); unit.ammo[kind] = force.weapons[kind].quantity
+            }
+            if (force.overrides?.gunDisabled) { unit.gunClass = null; unit.gunAmmo = 0; unit.ammo.gun = 0 }
+            units.push(unit); altitudeLog.push({ aircraftId: unit.id, side: force.side, altitude })
+        }
+    }
+    return { units, altitudeLog }
+}
+// 脱离事件解析：从哪张图的哪条边飞出去的。
+//
+// exitEvent 的形状是 { from, to, heading }。方向不靠 heading 推 ——
+// heading 是六向里的一个，而"图的哪条边"要看的是相对位移，
+// 同一个 heading 在图角和图边可能对应不同的边。
+function exitInfo(event) {
+    if (!event || !event.from || !event.to)
+        return null
+    let paper
+    try { paper = geometry.logicalToPaperHex(event.from) } catch (error) { return null }
+    const dq = event.to.q - event.from.q
+    const globalRow = position => position.r - Math.ceil((-position.q) / 2) + 1
+    const drow = globalRow(event.to) - globalRow(event.from)
+    const edge = paper.column === 1 && dq > 0 ? "right"
+        : paper.column === data.map_spec.columns && dq < 0 ? "left"
+        : paper.row === 1 && drow < 0 ? "top"
+        : paper.row === data.map_spec.rows_per_map && drow > 0 ? "bottom" : null
+    return { mapIndex: paper.mapIndex, column: paper.column, row: paper.row, edge }
+}
+
+function matchesCondition(game, condition) {
+    const role = sideRole(game.scenarioConfig, condition.side)
+    const own = game.aircraft.filter(unit => unit.owner === role)
+    const enemy = game.aircraft.filter(unit => unit.owner !== role)
+    if (condition.type === "enemy_destroyed_at_least") return enemy.filter(unit => unit.status === "destroyed").length >= condition.count
+    if (condition.type === "own_undamaged") return own.every(unit => unit.status !== "damaged" && unit.status !== "destroyed" && unit.damageState === "normal" && !unit.crashed)
+    if (condition.type === "own_exited_at_least") return own.filter(unit => {
+        if (!unit.exited || unit.status === "destroyed" || unit.crashed) return false
+        if (condition.undamaged && unit.damageState !== "normal") return false
+        // 有些条件只管某个机型（剧本 2 的 F-105、剧本 9 的 MiG-17、剧本 8 的轰炸型 MiG-21）
+        if (condition.aircraftType && unit.aircraftTypeId !== condition.aircraftType) return false
+        if (!condition.edge && condition.mapIndex === undefined) return true
+        const info = exitInfo(unit.exitEvent)
+        if (!info) return false
+        if (condition.mapIndex !== undefined && info.mapIndex !== condition.mapIndex) return false
+        return !condition.edge || info.edge === condition.edge
+    }).length >= condition.count
+    throw new RangeError("Unknown victory condition: " + condition.type)
+}
+function evaluateVictory(game, options = {}) {
+    const victory = game.scenarioConfig?.victory
+    if (!victory) return null
+    for (const entry of victory.conditions || []) {
+        if ((entry.all || []).every(condition => matchesCondition(game, condition)))
+            return { result: entry.result, message: entry.message || null, condition: clone(entry) }
+    }
+    if (options.includeFallback !== false && victory.fallback === "draw") return { result: "draw", message: "平局", condition: null }
+    return null
+}
+
+module.exports = { allPaperHexes, isEdgeHex, deploymentHexes, buildRoster, matchesCondition, evaluateVictory, exitInfo }

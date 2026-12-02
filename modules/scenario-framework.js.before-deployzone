@@ -1,0 +1,142 @@
+"use strict"
+
+const geometry = require("./map-geometry.js")
+const data = require("../data.js")
+
+function clone(value) { return JSON.parse(JSON.stringify(value)) }
+function sideRole(config, side) {
+    if (!config?.roles || !config.roles[side]) throw new RangeError("Unknown scenario side: " + side)
+    return config.roles[side]
+}
+function allPaperHexes(zone = "anywhere") {
+    const result = []
+    for (let column = 1; column <= data.map_spec.columns; column++) {
+        for (let row = 1; row <= data.map_spec.rows_per_map; row++) {
+            if (zone === "edge" && column !== 1 && column !== data.map_spec.columns && row !== 1 && row !== data.map_spec.rows_per_map) continue
+            result.push(geometry.formatPaperHex(column, row))
+        }
+    }
+    return result
+}
+function deploymentHexes(game, unit) {
+    const rule = unit.deploymentRule || { mapIndex: 0, zone: "anywhere" }
+    const zone = rule.zone || "anywhere"
+    if (!Number.isInteger(rule.mapIndex) || rule.mapIndex < 0 || rule.mapIndex >= game.mapCount)
+        throw new RangeError("Deployment mapIndex is outside the scenario maps")
+    if (!["anywhere", "edge"].includes(zone)) throw new RangeError("Unknown deployment zone: " + zone)
+    return allPaperHexes(zone).filter(code => {
+        const position = geometry.paperHexToLogical(rule.mapIndex, code)
+        if (game.aircraft.some(other => other.deployed && other.position && geometry.hexDistance(position, other.position) === 0)) return false
+        if (Number.isInteger(rule.minimumEnemyDistance)) {
+            const enemies = game.aircraft.filter(other => other.owner !== unit.owner && other.deployed && other.position)
+            if (!enemies.every(enemy => geometry.hexDistance(position, enemy.position) >= rule.minimumEnemyDistance)) return false
+        }
+        return true
+    })
+}
+function rollTotal(spec, random) {
+    if (!spec || !["shared_roll", "per_unit_roll"].includes(spec.mode)) throw new TypeError("Unknown altitude mode")
+    if (!Number.isInteger(spec.dice) || spec.dice < 1 || !Number.isInteger(spec.sides) || spec.sides < 2 || !Number.isInteger(spec.modifier))
+        throw new TypeError("Invalid altitude roll")
+    let total = spec.modifier
+    for (let i = 0; i < spec.dice; i++) total += random(spec.sides) + 1
+    return total
+}
+function altitudeChoices(spec) {
+    if (!Number.isInteger(spec.min) || !Number.isInteger(spec.max) || spec.min > spec.max) throw new TypeError("Invalid altitude choice range")
+    return Array.from({ length: spec.max - spec.min + 1 }, (_, index) => spec.min + index)
+}
+const altitudeBounds = require("../data.js").altitude
+
+function buildRoster(config, random, makeUnit) {
+    if (!config || !Array.isArray(config.forces) || !config.forces.length) throw new TypeError("Scenario forces are required")
+    const units = [], altitudeLog = []
+    let nextId = 0
+    for (const force of config.forces) {
+        const owner = sideRole(config, force.side)
+        if (!Number.isInteger(force.count) || force.count < 1) throw new TypeError("Force count must be positive")
+        const choices = force.altitude.mode === "choice" ? altitudeChoices(force.altitude) : null
+        const shared = force.altitude.mode === "shared_roll" ? rollTotal(force.altitude, random) : null
+        // 剧本里有些高度是**写死**的（"2 机都为 40"），既不是掷骰也不是自选。
+        // 书上的高度可能超出本实现的高度表范围（data.altitude 是 0~37），
+        // 遇到就越界夹取并在 altitudeLog 里标出来，方便回头核高度表范围。
+        const fixed = force.altitude.mode === "fixed" && Number.isInteger(force.altitude.level) ? force.altitude.level : null
+        if (fixed !== null && (fixed < altitudeBounds.min || fixed > altitudeBounds.max))
+            console.warn("Scenario altitude " + fixed + " 超出高度表 " + altitudeBounds.min + "~" + altitudeBounds.max + "，已夹取")
+        for (let index = 0; index < force.count; index++) {
+            let altitude = fixed !== null ? fixed
+                : choices ? choices[0]
+                : shared === null ? rollTotal(force.altitude, random) : shared
+            if (Number.isInteger(altitude)) altitude = Math.min(Math.max(altitudeBounds.min, altitude), altitudeBounds.max)
+            const unit = makeUnit(nextId++, owner, force.aircraftType, "0101", altitude, 0)
+            unit.position = null; unit.heading = null; unit.deployed = false
+            unit.scenarioSide = force.side; unit.forceIndex = index
+            unit.entryTurn = Number.isInteger(force.entryTurn) ? force.entryTurn : 1
+            unit.deploymentRule = clone(force.deployment)
+            unit.initialAltitudeOptions = choices ? [...choices] : null
+            if (force.variant) {
+                unit.scenarioAircraftId = force.variant.id || force.aircraftType
+                if (force.variant.nameZh) unit.name.zh = force.variant.nameZh
+                if (force.variant.nameEn) unit.name.en = force.variant.nameEn
+            }
+            unit.weapons = { hs: null, rh: null }; unit.ammo.hs = 0; unit.ammo.rh = 0
+            for (const kind of ["hs", "rh"]) if (force.weapons?.[kind]) {
+                unit.weapons[kind] = clone(force.weapons[kind]); unit.ammo[kind] = force.weapons[kind].quantity
+            }
+            if (force.overrides?.gunDisabled) { unit.gunClass = null; unit.gunAmmo = 0; unit.ammo.gun = 0 }
+            units.push(unit); altitudeLog.push({ aircraftId: unit.id, side: force.side, altitude })
+        }
+    }
+    return { units, altitudeLog }
+}
+// 脱离事件解析：从哪张图的哪条边飞出去的。
+//
+// exitEvent 的形状是 { from, to, heading }。方向不靠 heading 推 ——
+// heading 是六向里的一个，而"图的哪条边"要看的是相对位移，
+// 同一个 heading 在图角和图边可能对应不同的边。
+function exitInfo(event) {
+    if (!event || !event.from || !event.to)
+        return null
+    let paper
+    try { paper = geometry.logicalToPaperHex(event.from) } catch (error) { return null }
+    const dq = event.to.q - event.from.q
+    const globalRow = position => position.r - Math.ceil((-position.q) / 2) + 1
+    const drow = globalRow(event.to) - globalRow(event.from)
+    const edge = paper.column === 1 && dq > 0 ? "right"
+        : paper.column === data.map_spec.columns && dq < 0 ? "left"
+        : paper.row === 1 && drow < 0 ? "top"
+        : paper.row === data.map_spec.rows_per_map && drow > 0 ? "bottom" : null
+    return { mapIndex: paper.mapIndex, column: paper.column, row: paper.row, edge }
+}
+
+function matchesCondition(game, condition) {
+    const role = sideRole(game.scenarioConfig, condition.side)
+    const own = game.aircraft.filter(unit => unit.owner === role)
+    const enemy = game.aircraft.filter(unit => unit.owner !== role)
+    if (condition.type === "enemy_destroyed_at_least") return enemy.filter(unit => unit.status === "destroyed").length >= condition.count
+    if (condition.type === "own_undamaged") return own.every(unit => unit.status !== "damaged" && unit.status !== "destroyed" && unit.damageState === "normal" && !unit.crashed)
+    if (condition.type === "own_exited_at_least") return own.filter(unit => {
+        if (!unit.exited || unit.status === "destroyed" || unit.crashed) return false
+        if (condition.undamaged && unit.damageState !== "normal") return false
+        // 有些条件只管某个机型（剧本 2 的 F-105、剧本 9 的 MiG-17、剧本 8 的轰炸型 MiG-21）
+        if (condition.aircraftType && unit.aircraftTypeId !== condition.aircraftType) return false
+        if (!condition.edge && condition.mapIndex === undefined) return true
+        const info = exitInfo(unit.exitEvent)
+        if (!info) return false
+        if (condition.mapIndex !== undefined && info.mapIndex !== condition.mapIndex) return false
+        return !condition.edge || info.edge === condition.edge
+    }).length >= condition.count
+    throw new RangeError("Unknown victory condition: " + condition.type)
+}
+function evaluateVictory(game, options = {}) {
+    const victory = game.scenarioConfig?.victory
+    if (!victory) return null
+    for (const entry of victory.conditions || []) {
+        if ((entry.all || []).every(condition => matchesCondition(game, condition)))
+            return { result: entry.result, message: entry.message || null, condition: clone(entry) }
+    }
+    if (options.includeFallback !== false && victory.fallback === "draw") return { result: "draw", message: "平局", condition: null }
+    return null
+}
+
+module.exports = { allPaperHexes, deploymentHexes, buildRoster, matchesCondition, evaluateVictory, exitInfo }

@@ -1,0 +1,22 @@
+"use strict"
+const assert = require("assert")
+const rules = require("../rules.js")
+const cards = require("../data/aircraft-cards.js")
+const { getScenario } = require("../data/scenarios.js")
+const s = getScenario("korean-war-1950")
+assert(s); assert.equal(s.turnLimit, 15); assert.deepStrictEqual(s.maps.map(x => x.id), ["A"])
+assert.equal(s.boundaryRules.default, "forbidden")
+assert.equal(s.sides.player1.aircraftType, "mig-15"); assert.equal(s.sides.player1.aircraftCount, 2)
+assert.equal(s.sides.player2.aircraftType, "f-86"); assert.equal(s.sides.player2.aircraftCount, 2)
+// 剧本书剧本 1：「离 MiG-15 距离 5 格以外」（原来是 6，书上是 5）
+assert.equal(s.sides.player2.minimumEnemyDistance, 5)
+for (const side of Object.values(s.sides)) assert(cards.some(c => c.id === side.aircraftType))
+const a = rules.setup(123, rules.default_scenario, {}), b = rules.setup(123, rules.default_scenario, {})
+assert.equal(a.phase, "deploy_hex"); assert.equal(a.active, a.player1Role)
+assert.deepStrictEqual(a.aircraft.map(x => x.altitude), b.aircraft.map(x => x.altitude))
+assert.equal(a.aircraft[0].altitude, a.aircraft[1].altitude)
+assert.equal(a.aircraft[2].altitude, a.aircraft[3].altitude)
+for (const unit of a.aircraft) assert(unit.altitude >= 11 && unit.altitude <= 16)
+for (const unit of a.aircraft) { assert.equal(unit.ammo.hs, 0); assert.equal(unit.weapons.hs, null) }
+assert.equal(a.mapCount, 1); assert.equal(a.boundaryRule, "forbidden")
+console.log("verify-scenario-korea-1950: config, aircraft references and deterministic shared altitudes passed")

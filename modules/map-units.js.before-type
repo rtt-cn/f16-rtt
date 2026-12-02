@@ -1,0 +1,298 @@
+"use strict"
+
+// 算子（飞机单位）图层。
+//
+// 与 map-mapRenderer.js 分工：渲染器画六角格网，本模块只负责把飞机算子叠上去。
+// 算子 = 底板（阵营色）+ 机体剪影（按朝向旋转）+ 编号 + 高度。
+// 机体剪影用 {id}_mono.png（纯黑带 alpha），通过 SVG feFlood + feComposite
+// 染色成阵营色 —— 一张图即可出蓝红两方，不必生成两套美术。
+
+const unitGeometry = typeof require === "function"
+    ? require("./map-unitGeometry.js")
+    : globalThis.F16MapGeometry
+const mapRenderer = typeof require === "function"
+    ? require("./map-mapRenderer.js")
+    : globalThis.F16MapRenderer
+
+if (!unitGeometry)
+    throw new Error("F16MapGeometry must be loaded before map-units.js")
+if (!mapRenderer)
+    throw new Error("F16MapRenderer must be loaded before map-units.js")
+
+const UNIT_SVG_NS = "http://www.w3.org/2000/svg"
+const UNIT_XLINK_NS = "http://www.w3.org/1999/xlink"
+
+const UNIT_BOX = 38      // 算子外框边长（六角格宽 48、高 41.57，内接留边）
+const UNIT_ART = 34      // 机体图占位
+const BADGE_R = 6.5      // 编号徽章半径
+
+const SIDE_COLORS = {
+    Blue: "#2f6fb5",
+    Red: "#c0392b"
+}
+const SIDE_COLORS_DARK = {
+    Blue: "#1d4e80",
+    Red: "#8e2b20"
+}
+
+const UNIT_ART_BASE = "images/units/"
+
+function unitSvgElement(name, attributes = {}) {
+    const element = document.createElementNS(UNIT_SVG_NS, name)
+    for (const [key, value] of Object.entries(attributes)) {
+        if (value === null || value === undefined)
+            continue
+        element.setAttribute(key, String(value))
+    }
+    return element
+}
+
+// 内部朝向 0-5：0 = 正上，顺时针每级 60°。
+// 对应六角格邻居方向（平顶格）：0 上、1 右上、2 右下、3 下、4 左下、5 左上。
+function headingDegrees(heading) {
+    if (!Number.isInteger(heading) || heading < 0 || heading > 5)
+        return 0
+    return heading * 60
+}
+
+// 逻辑轴向坐标 -> 该格中心的像素坐标
+function unitCenter(model, position) {
+    const paper = unitGeometry.logicalToPaperHex(position)
+    const point = mapRenderer.paperHexToPixel(paper.mapIndex, paper.code, {
+        hexSize: model.hexSize,
+        padding: model.padding
+    })
+    return { x: point.x, y: point.y, paper }
+}
+
+function sideColor(owner) {
+    return SIDE_COLORS[owner] || "#4a5568"
+}
+
+function sideColorDark(owner) {
+    return SIDE_COLORS_DARK[owner] || "#2d3748"
+}
+
+// 染色滤镜：用 flood 色替换 SourceAlpha 覆盖的区域
+function ensureDefs(svg) {
+    let defs = svg.querySelector("defs.unit-defs")
+    if (defs)
+        return defs
+    defs = unitSvgElement("defs", { class: "unit-defs" })
+    for (const [side, color] of Object.entries(SIDE_COLORS)) {
+        const filter = unitSvgElement("filter", {
+            id: "unit-tint-" + side,
+            x: "-10%", y: "-10%", width: "120%", height: "120%",
+            colorInterpolationFilters: "sRGB"
+        })
+        filter.appendChild(unitSvgElement("feFlood", { "flood-color": color, result: "flood" }))
+        filter.appendChild(unitSvgElement("feComposite", {
+            in: "flood", in2: "SourceAlpha", operator: "in"
+        }))
+        defs.appendChild(filter)
+    }
+    svg.appendChild(defs)
+    return defs
+}
+
+function imageHref(element, href) {
+    element.setAttributeNS(UNIT_XLINK_NS, "xlink:href", href)
+    element.setAttribute("href", href)
+}
+
+// 同一格内多个单位时的偏移量。
+// 规则允许同格堆叠（规则 10.2-1：无论目标格内已有多少飞机单位，新单位均可进入），
+// 但算子直接叠在同一个中心会完全互相遮住，所以按堆叠序号错开一点。
+const STACK_OFFSETS = {
+    1: [[0, 0]],
+    2: [[-8, 0], [8, 0]],
+    3: [[-9, -5], [9, -5], [0, 10]],
+    4: [[-9, -9], [9, -9], [-9, 9], [9, 9]],
+    5: [[0, -11], [10.5, -3.5], [6.5, 9.5], [-6.5, 9.5], [-10.5, -3.5]],
+    6: [[0, -11], [9.5, -5.5], [9.5, 5.5], [0, 11], [-9.5, 5.5], [-9.5, -5.5]]
+}
+
+function stackOffset(index, total) {
+    if (total <= 1)
+        return [0, 0]
+    const table = STACK_OFFSETS[total]
+    if (table)
+        return table[index % table.length]
+    // 更多单位：均匀铺在圆周上
+    const angle = (index / total) * Math.PI * 2 - Math.PI / 2
+    const radius = Math.min(11, 5 + total * 0.9)
+    return [Math.cos(angle) * radius, Math.sin(angle) * radius]
+}
+
+// 按 地图+格号 分组，给每个单位算堆叠序号
+function assignStackSlots(units, model) {
+    const groups = new Map()
+    for (const unit of units) {
+        if (!unit || !unit.position || unit.exited || unit.crashed)
+            continue
+        let key
+        try {
+            const paper = unitGeometry.logicalToPaperHex(unit.position)
+            key = paper.mapIndex + ":" + paper.code
+        } catch (error) {
+            continue
+        }
+        if (!groups.has(key))
+            groups.set(key, [])
+        groups.get(key).push(unit)
+    }
+    const slots = new Map()
+    for (const list of groups.values()) {
+        list.forEach((unit, index) => {
+            slots.set(unit, { index, total: list.length })
+        })
+    }
+    return slots
+}
+
+// 单个算子
+function buildUnit(unit, model, options) {
+    const center = unitCenter(model, unit.position)
+    const owner = unit.owner
+    const color = sideColor(owner)
+    const dark = sideColorDark(owner)
+    const artBase = options.artBase || UNIT_ART_BASE
+    const artMode = options.artMode || "mono"
+    const damaged = unit.damageState === "damaged" || unit.status === "damaged"
+    const selected = options.selectedId === unit.id
+    const spent = options.spentIds && options.spentIds.indexOf(unit.id) >= 0
+
+    const slot = options.slot || { index: 0, total: 1 }
+    const offset = stackOffset(slot.index, slot.total)
+
+    const group = unitSvgElement("g", {
+        class: "unit" +
+            (slot.total > 1 ? " stacked" : "") +
+            " side-" + String(owner).toLowerCase() +
+            (damaged ? " damaged" : "") +
+            (selected ? " selected" : "") +
+            (spent ? " spent" : ""),
+        "data-unit": unit.id,
+        "data-aircraft": unit.aircraftTypeId,
+        "data-owner": owner,
+        "data-hex": center.paper.code,
+        "data-map": model.mapIds[center.paper.mapIndex] || "",
+        transform: "translate(" + (center.x + offset[0]).toFixed(3) + "," + (center.y + offset[1]).toFixed(3) + ")" +
+            (slot.total > 1 ? " scale(0.86)" : "")
+    })
+
+    // L0 底板
+    group.appendChild(unitSvgElement("rect", {
+        class: "unit-base",
+        x: -UNIT_BOX / 2, y: -UNIT_BOX / 2,
+        width: UNIT_BOX, height: UNIT_BOX, rx: 5, ry: 5,
+        fill: color, "fill-opacity": 0.20,
+        stroke: color, "stroke-width": 2
+    }))
+
+    // L1 机体剪影（按朝向旋转，底板与编号不转）
+    const artFile = artMode === "color"
+        ? unit.aircraftTypeId + ".png"
+        : unit.aircraftTypeId + "_mono.png"
+    const art = unitSvgElement("image", {
+        class: "unit-art",
+        x: -UNIT_ART / 2, y: -UNIT_ART / 2,
+        width: UNIT_ART, height: UNIT_ART,
+        preserveAspectRatio: "xMidYMid meet",
+        transform: "rotate(" + headingDegrees(unit.heading) + ")",
+        filter: artMode === "color" ? null : "url(#unit-tint-" + owner + ")"
+    })
+    imageHref(art, artBase + artFile)
+    group.appendChild(art)
+
+    // L2 编号徽章（左上）
+    group.appendChild(unitSvgElement("circle", {
+        class: "unit-badge", cx: -12.5, cy: -12.5, r: BADGE_R, fill: dark
+    }))
+    const numberText = unitSvgElement("text", {
+        class: "unit-number", x: -12.5, y: -12.5
+    })
+    numberText.textContent = String(unit.id + 1)
+    group.appendChild(numberText)
+
+    // L3 高度（右下）
+    const altText = unitSvgElement("text", {
+        class: "unit-altitude", x: 13, y: 15.5
+    })
+    altText.textContent = String(unit.altitude)
+    group.appendChild(altText)
+
+    // L4 战损角标
+    if (damaged) {
+        group.appendChild(unitSvgElement("path", {
+            class: "unit-damage",
+            d: "M 19 -6 L 19 19 L -6 19 Z",
+            fill: "#c0392b", "fill-opacity": 0.55
+        }))
+    }
+
+    return group
+}
+
+// 渲染整层。units 来自 view.aircraft。
+function renderUnits(units, model, target, options = {}) {
+    if (typeof document === "undefined")
+        throw new Error("renderUnits requires a browser DOM")
+    let svg = typeof target === "string" ? document.querySelector(target) : target
+    // 允许传 #map_canvas 这类容器：自动往下找真正的 <svg>。
+    // 直接把 <g> 塞进 HTML div 不会报错，但什么也不显示。
+    if (svg && svg.tagName && svg.tagName.toLowerCase() !== "svg")
+        svg = svg.querySelector("svg")
+    if (!svg)
+        throw new Error("unit render target was not found")
+    if (!model || !Array.isArray(model.mapIds))
+        throw new TypeError("renderUnits requires the map model from renderMap")
+
+    ensureDefs(svg)
+
+    let layer = svg.querySelector("g.unit-layer")
+    if (!layer) {
+        layer = unitSvgElement("g", { class: "unit-layer" })
+        svg.appendChild(layer)
+    }
+    layer.replaceChildren()
+
+    const list = Array.isArray(units) ? units : []
+    const slots = assignStackSlots(list, model)
+    let drawn = 0
+    let stacked = 0
+    for (const unit of list) {
+        if (!unit || !unit.position)
+            continue                      // 未部署
+        if (unit.exited || unit.crashed)
+            continue                      // 已飞出 / 已坠毁
+        const slot = slots.get(unit) || { index: 0, total: 1 }
+        if (slot.total > 1)
+            stacked++
+        try {
+            layer.appendChild(buildUnit(unit, model, Object.assign({}, options, { slot })))
+            drawn++
+        } catch (error) {
+            // 坐标越界等：跳过该单位，不影响其余算子
+            if (typeof console !== "undefined")
+                console.warn("unit " + unit.id + " skipped: " + (error && error.message))
+        }
+    }
+    layer.setAttribute("data-count", String(drawn))
+    layer.setAttribute("data-stacked", String(stacked))
+    return { drawn, stacked, layer }
+}
+
+const unitsApi = {
+    renderUnits,
+    unitCenter,
+    headingDegrees,
+    SIDE_COLORS,
+    UNIT_BOX,
+    UNIT_ART
+}
+
+if (typeof module !== "undefined" && module.exports)
+    module.exports = unitsApi
+if (typeof globalThis !== "undefined")
+    globalThis.F16MapUnits = unitsApi

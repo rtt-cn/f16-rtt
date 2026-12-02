@@ -1,0 +1,103 @@
+"use strict"
+
+const scenarios = Object.freeze({
+    "korean-war-1950": Object.freeze({
+        id: "korean-war-1950",
+        name: "朝鲜战争1950（练习用剧本2）",
+        turnLimit: 15,
+        maps: [Object.freeze({ id: "A", mapIndex: 0 })],
+        boundaryRules: Object.freeze({ default: "forbidden" }),
+        roles: Object.freeze({ player1: "Blue", player2: "Red" }),
+        sides: Object.freeze({
+            player1: Object.freeze({ faction: "北朝鲜军", aircraftType: "mig-15", aircraftCount: 2,
+                sharedInitialAltitude: Object.freeze({ dice: 1, sides: 6, modifier: 10 }) }),
+            player2: Object.freeze({ faction: "联合国军", aircraftType: "f-86", aircraftCount: 2,
+                minimumEnemyDistance: 6,
+                sharedInitialAltitude: Object.freeze({ dice: 1, sides: 6, modifier: 10 }) })
+        }),
+        forces: Object.freeze([
+            Object.freeze({ side: "player1", aircraftType: "mig-15", count: 2,
+                altitude: Object.freeze({ mode: "shared_roll", dice: 1, sides: 6, modifier: 10 }),
+                deployment: Object.freeze({ mapIndex: 0, zone: "anywhere" }), weapons: Object.freeze({}) }),
+            Object.freeze({ side: "player2", aircraftType: "f-86", count: 2,
+                altitude: Object.freeze({ mode: "shared_roll", dice: 1, sides: 6, modifier: 10 }),
+                deployment: Object.freeze({ mapIndex: 0, zone: "anywhere", minimumEnemyDistance: 6 }), weapons: Object.freeze({}) })
+        ]),
+        scoring: Object.freeze({ destroyed: 3, damaged: 1 }),
+        victory: Object.freeze({ timing: "turn_limit", fallback: "score" })
+    }),
+    "pakistan-air-war-1988": Object.freeze({
+        id: "pakistan-air-war-1988", number: 13, name: "巴基斯坦空战1988", turnLimit: 25,
+        maps: Object.freeze([
+            Object.freeze({ id: "A", mapIndex: 0 }), Object.freeze({ id: "B", mapIndex: 1 }), Object.freeze({ id: "C", mapIndex: 2 })
+        ]),
+        boundaryRules: Object.freeze({ default: "exit" }),
+        roles: Object.freeze({ player1: "Blue", player2: "Red" }),
+        sides: Object.freeze({
+            player1: Object.freeze({ faction: "苏联空军" }),
+            player2: Object.freeze({ faction: "巴基斯坦空军" })
+        }),
+        forces: Object.freeze([
+            Object.freeze({ side: "player1", aircraftType: "mig-23", count: 2,
+                altitude: Object.freeze({ mode: "per_unit_roll", dice: 1, sides: 6, modifier: 20 }),
+                deployment: Object.freeze({ mapIndex: 0, zone: "edge" }),
+                weapons: Object.freeze({ hs: Object.freeze({ family: "ussr", quantity: 2 }), rh: Object.freeze({ family: "ussr", quantity: 2 }) }) }),
+            Object.freeze({ side: "player2", aircraftType: "f-16", count: 2,
+                altitude: Object.freeze({ mode: "shared_roll", dice: 1, sides: 6, modifier: 10 }),
+                deployment: Object.freeze({ mapIndex: 0, zone: "edge" }),
+                weapons: Object.freeze({ hs: Object.freeze({ family: "us_mature", quantity: 4 }) }) })
+        ]),
+        scoring: Object.freeze({ destroyed: 0, damaged: 0 }),
+        victory: Object.freeze({ timing: "turn_limit", conditions: Object.freeze([
+            Object.freeze({ result: "player1", message: "苏联空军获胜", all: Object.freeze([
+                Object.freeze({ type: "enemy_destroyed_at_least", side: "player1", count: 1 })
+            ]) }),
+            Object.freeze({ result: "player2", message: "巴基斯坦空军获胜", all: Object.freeze([
+                Object.freeze({ type: "enemy_destroyed_at_least", side: "player2", count: 2 }),
+                Object.freeze({ type: "own_undamaged", side: "player2" })
+            ]) })
+        ]), fallback: "draw" })
+    }),
+    "linebacker": Object.freeze({
+        id: "linebacker", number: 3, name: "后卫行动", turnLimit: 25,
+        maps: Object.freeze([
+            Object.freeze({ id: "A", mapIndex: 0 }), Object.freeze({ id: "B", mapIndex: 1 }), Object.freeze({ id: "C", mapIndex: 2 })
+        ]),
+        boundaryRules: Object.freeze({ default: "exit" }),
+        roles: Object.freeze({ player1: "Blue", player2: "Red" }),
+        sides: Object.freeze({
+            player1: Object.freeze({ faction: "北越空军" }),
+            player2: Object.freeze({ faction: "美国空军" })
+        }),
+        forces: Object.freeze([
+            Object.freeze({ side: "player1", aircraftType: "mig-21", count: 2,
+                altitude: Object.freeze({ mode: "shared_roll", dice: 1, sides: 6, modifier: 20 }),
+                deployment: Object.freeze({ mapIndex: 0, zone: "edge" }),
+                weapons: Object.freeze({ hs: Object.freeze({ family: "ussr", quantity: 2 }) }) }),
+            Object.freeze({ side: "player1", aircraftType: "mig-19", count: 2,
+                altitude: Object.freeze({ mode: "shared_roll", dice: 1, sides: 6, modifier: 20 }),
+                deployment: Object.freeze({ mapIndex: 0, zone: "edge" }),
+                weapons: Object.freeze({ hs: Object.freeze({ family: "ussr", quantity: 2 }) }) }),
+            Object.freeze({ side: "player2", aircraftType: "f-4", count: 4,
+                variant: Object.freeze({ id: "f-4j", nameZh: "F-4J战斗机", nameEn: "F-4J Phantom II" }),
+                overrides: Object.freeze({ gunDisabled: true }),
+                altitude: Object.freeze({ mode: "choice", min: 15, max: 22 }),
+                deployment: Object.freeze({ mapIndex: 2, zone: "anywhere" }),
+                weapons: Object.freeze({ hs: Object.freeze({ family: "us_mature", quantity: 4 }), rh: Object.freeze({ family: "us_early", quantity: 4 }) }) })
+        ]),
+        scoring: Object.freeze({ destroyed: 0, damaged: 0 }),
+        victory: Object.freeze({ timing: "immediate_or_turn_limit", conditions: Object.freeze([
+            Object.freeze({ result: "player1", message: "北越空军完成撤离任务并获胜", all: Object.freeze([
+                Object.freeze({ type: "own_exited_at_least", side: "player1", count: 2, undamaged: true, mapIndex: 2, edge: "right" })
+            ]) }),
+            Object.freeze({ result: "player2", message: "美国空军获胜", all: Object.freeze([
+                Object.freeze({ type: "enemy_destroyed_at_least", side: "player2", count: 2 })
+            ]) })
+        ]), fallback: "draw" })
+    })
+})
+
+function getScenario(idOrName) {
+    return scenarios[idOrName] || Object.values(scenarios).find(scenario => scenario.name === idOrName) || null
+}
+module.exports = { scenarios, getScenario }

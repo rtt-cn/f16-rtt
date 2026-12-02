@@ -1,0 +1,21 @@
+"use strict"
+const assert = require("assert")
+const rules = require("../rules.js")
+
+const game = rules.setup(9, "Development Sandbox", {})
+const saved = JSON.stringify(game)
+const first = rules.view(game, "Blue")
+const replay = rules.view(game, "Blue", true)
+assert.equal(JSON.stringify(game), saved)
+assert.deepStrictEqual(first, replay)
+assert(first.actions && first.actions.flight_state)
+assert.equal(rules.view(game, "Red").actions, null)
+assert.equal(rules.view(game, "Observer").actions, null)
+assert.doesNotThrow(() => JSON.stringify(first))
+first.aircraft[0].position.q = 999
+first.log.push("forged")
+first.initiativeOrder.reverse()
+assert.equal(JSON.stringify(game), saved)
+for (const field of ["turn", "phase", "active", "currentAircraftId", "aircraft", "log", "actions"])
+    assert(Object.prototype.hasOwnProperty.call(replay, field))
+console.log("verify-rtt-view: idempotence, isolation, replay and authority passed")

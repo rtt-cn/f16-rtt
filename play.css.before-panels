@@ -1,0 +1,449 @@
+/* ===== F-16 战术空战棋 — 对局界面样式 ===== */
+/*
+ * 结构约定（与平台 /common/client.css 配合）：
+ *   body   : grid  header(col 1/3) / main(col1) + aside(col2) / footer(col1)
+ *   main   : 只放 #mapwrap > #map > #map_canvas。平台会把 main 的子元素
+ *            包进 #pan_zoom_wrap / #pan_zoom_main 做缩放平移。
+ *   aside  : #control_panel(提示+操作) / #players_panel(角色) / #log_panel(战报)
+ *   footer : 状态条
+ */
+
+:root {
+    --f16-bg:        #e9eef2;
+    --f16-map-bg:    #dde6ec;
+    --f16-panel:     #ffffff;
+    --f16-border:    #c2cdd6;
+    --f16-border-lo: #e2e9ee;
+    --f16-text:      #1b2733;
+    --f16-text-dim:  #5c6b78;
+    --f16-accent:    #2b6cb0;
+    --f16-blue:      #2f6fb5;
+    --f16-red:       #c0392b;
+    --f16-status-bg: #2c3e50;
+    --f16-status-fg: #e8eef3;
+    --f16-font: "Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    --f16-mono: "Cascadia Mono", "Consolas", "SFMono-Regular", monospace;
+}
+
+/* ---------- 底色：平台默认 html 是纯黑，模块必须自己铺满 ---------- */
+html {
+    background-color: var(--f16-bg);
+}
+
+body {
+    background-color: var(--f16-bg);
+    color: var(--f16-text);
+    font-family: var(--f16-font);
+}
+
+/* ---------- 布局网格：给状态条单独一行 ---------- */
+main {
+    grid-column: 1;
+    grid-row: 2;
+    overflow: auto;
+    /* 空战地图 = 飞机下方的天空。这里的纯色只是 #map 之外的兜底，
+       真正的渐变与云层铺在 #map 上（#map 与地图同尺寸，渐变才能贯穿三张图）。 */
+    background-color: #a8cbe4;
+    padding: 16px;
+}
+
+aside {
+    grid-column: 2;
+    grid-row: 2;
+    display: flex;
+    flex-direction: column;
+    width: 328px;
+    background: var(--f16-panel);
+    border-left: 1px solid var(--f16-border);
+    overflow: hidden;
+}
+
+footer#status {
+    position: static;
+    grid-column: 1;
+    grid-row: 3;
+    background: var(--f16-status-bg);
+    color: var(--f16-status-fg);
+    border-top: 1px solid #1b2836;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-family: var(--f16-mono);
+    letter-spacing: .02em;
+    pointer-events: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* ---------- 地图容器 ---------- */
+/* 平台给这两个容器写死 inline height:120px。若不放开，地图会被裁在 120px 高的
+   盒子里，main 的滚动范围也只剩 120px，下方就会露出页面底色。 */
+#pan_zoom_wrap,
+#pan_zoom_main {
+    height: auto !important;
+    min-height: 100%;
+}
+
+#mapwrap {
+    position: relative;
+    margin: 0 auto;
+    min-height: 0;
+    background: transparent;
+    /* 宽高由 play.js 按实际渲染出的地图写入 */
+}
+
+/* 平台默认 #mapwrap #map 是 absolute，会让 #mapwrap 量不到高度。
+   改成 static，让 #mapwrap 跟着地图长高，main 才能正确滚动。 */
+/* 尺寸由 play.js 写入，必须与 SVG 的 viewBox 完全一致，
+   所以这里不加 padding —— 视觉留白交给 main。 */
+#mapwrap #map {
+    position: static;
+    margin: 0;
+    padding: 0;
+    transform-origin: 0 0;
+    /* 天空：蓝色渐变打底（贯穿整幅地图，三张图连续不断），云层平铺叠在上面。
+       顺序有讲究 —— 先写云层、后写渐变，CSS 里第一个是最上层。 */
+    background-color: #a8cbe4;
+    background-image:
+        url("images/sky/clouds.png"),
+        linear-gradient(180deg, #7fb2d9 0%, #9cc4e0 45%, #cfe3f2 100%);
+    background-repeat: repeat, no-repeat;
+    background-size: 640px 640px, 100% 100%;
+}
+
+#map_canvas {
+    width: max-content;
+}
+
+/* 底色必须透明 —— 不透明的 #e8eef1 会把 #map 的天空完全盖住，
+   格面就算设了半透明也看不到蓝色。 */
+.hex-map {
+    display: block;
+    max-width: none;
+    background: transparent;
+}
+
+/* ---------- 地图配色 ---------- */
+/* 底图矩形留空，天空由 #map 的 CSS 背景提供 */
+.map-background {
+    fill: transparent;
+}
+
+.hex-shape,
+.unnumbered-half {
+    stroke: #7c8b96;
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
+}
+
+/* 格面半透明 —— 不透明的纯色会完全盖住天空。
+   奇偶列保留明暗差，用来区分相邻格。 */
+.column-odd  .hex-shape { fill: rgba(255, 255, 255, .30); }
+.column-even .hex-shape { fill: rgba(255, 255, 255, .14); }
+
+.unnumbered-half {
+    fill: rgba(255, 255, 255, .16);
+    stroke: rgba(255, 255, 255, .55);
+    stroke-dasharray: 3 3;
+}
+
+/* 格号叠在天空与云层上，用深色字 + 白色描边保证任何底色下都读得清 */
+.hex-label {
+    fill: #16212b;
+    font: 600 8px/1 var(--f16-mono);
+    text-anchor: middle;
+    dominant-baseline: central;
+    paint-order: stroke;
+    stroke: rgba(255, 255, 255, .92);
+    stroke-width: 2.2px;
+    stroke-linejoin: round;
+    pointer-events: none;
+    user-select: none;
+}
+
+.map-label {
+    fill: #14384f;
+    font: bold 15px/1 var(--f16-font);
+    paint-order: stroke;
+    stroke: #e3eaee;
+    stroke-width: 4px;
+    stroke-linejoin: round;
+}
+
+.map-boundary {
+    fill: none;
+    stroke: rgba(20, 45, 66, .55);
+    stroke-width: 3;
+    vector-effect: non-scaling-stroke;
+    pointer-events: none;
+}
+
+.map-seam {
+    stroke: #c05a2b;
+    stroke-width: 2;
+    stroke-dasharray: 10 6;
+    vector-effect: non-scaling-stroke;
+    pointer-events: none;
+}
+
+/* ---------- 右侧栏通用 ---------- */
+aside section {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-bottom: 1px solid var(--f16-border-lo);
+}
+
+aside section:last-child {
+    border-bottom: none;
+}
+
+.panel_title {
+    margin: 0;
+    padding: 7px 12px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .12em;
+    color: var(--f16-text-dim);
+    background: #f3f7f9;
+    border-bottom: 1px solid var(--f16-border-lo);
+}
+
+/* ---------- 当前行动 ---------- */
+#control_panel {
+    flex: none;
+}
+
+#development_notice {
+    margin: 0;
+    padding: 10px 12px;
+    font-size: 13px;
+    line-height: 1.65;
+    color: var(--f16-text);
+    background: #fffdf4;
+    border-left: 3px solid #e0a800;
+    word-break: break-word;
+}
+
+#action_panel {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    padding: 10px 12px 12px;
+    font-size: 13px;
+    color: var(--f16-text-dim);
+}
+
+#action_panel:empty::after {
+    content: "（当前没有可选操作）";
+    color: #9aa8b4;
+    font-size: 12px;
+}
+
+#action_panel select {
+    flex: 1 1 auto;
+    min-width: 72px;
+    padding: 5px 6px;
+    font-size: 13px;
+    font-family: var(--f16-mono);
+    color: var(--f16-text);
+    background: #fff;
+    border: 1px solid var(--f16-border);
+    border-radius: 4px;
+}
+
+#action_panel button {
+    flex: 0 0 auto;
+    padding: 6px 12px;
+    font-size: 13px;
+    font-family: var(--f16-font);
+    color: #fff;
+    background: var(--f16-accent);
+    border: 1px solid #24598f;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: background .12s ease;
+}
+
+#action_panel button:hover {
+    background: #3579c2;
+}
+
+#action_panel button:active {
+    background: #24598f;
+}
+
+/* ---------- 角色 ---------- */
+#players_panel {
+    flex: none;
+}
+
+#roles {
+    display: flex;
+    flex-direction: column;
+    padding: 6px 10px 8px;
+    gap: 6px;
+}
+
+#roles .role {
+    grid-template-columns: 1fr auto;
+    padding: 4px 6px 4px 8px;
+    border: 1px solid var(--f16-border-lo);
+    border-left-width: 4px;
+    border-bottom: 1px solid var(--f16-border-lo);
+    border-radius: 4px;
+    background: #fbfdfe;
+    font-size: 15px;
+    line-height: 1.45;
+}
+
+#roles .role.active {
+    background: #eaf3ff;
+    box-shadow: inset 0 0 0 1px #b9d6f2;
+}
+
+#roles .role_user {
+    font-size: 11px;
+    color: var(--f16-text-dim);
+}
+
+#roles .role_user a {
+    color: inherit;
+}
+
+/* Blue / Red 用左侧色条区分，不依赖美术素材 */
+#role_Blue { border-left-color: var(--f16-blue); }
+#role_Red  { border-left-color: var(--f16-red); }
+
+#role_Blue .role_name span { color: #1d4e80; font-weight: 600; }
+#role_Red  .role_name span { color: #8e2b20; font-weight: 600; }
+
+/* ---------- 战报 ---------- */
+#log_panel {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+#log {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 6px 10px 12px;
+    font-size: 12px;
+    line-height: 1.6;
+    font-family: var(--f16-font);
+    scrollbar-color: #b6c2cc transparent;
+}
+
+#log > * {
+    padding: 3px 2px;
+    border-bottom: 1px dotted #edf2f5;
+    word-break: break-word;
+}
+
+#log > *:last-child {
+    border-bottom: none;
+}
+
+/* ---------- 窄屏 ---------- */
+@media (max-width: 900px) {
+    aside {
+        width: 100%;
+        grid-column: 1;
+        grid-row: 3;
+        max-height: 42vh;
+        border-left: none;
+        border-top: 1px solid var(--f16-border);
+    }
+
+    main {
+        grid-row: 2;
+    }
+
+    footer#status {
+        grid-row: 4;
+        white-space: normal;
+    }
+
+    main {
+        padding: 8px;
+    }
+}
+
+
+/* ---------- 飞机算子 ---------- */
+/* 结构见 modules/map-units.js：
+   底板(阵营色) + 机体剪影(染色,按朝向旋转) + 编号徽章 + 高度 + 战损角标 */
+
+.unit-base {
+    stroke-linejoin: round;
+}
+
+.unit-art {
+    pointer-events: none;
+}
+
+.unit-badge {
+    stroke: rgba(255, 255, 255, .9);
+    stroke-width: 1.2;
+}
+
+.unit-number {
+    fill: #ffffff;
+    font: 700 8px/1 var(--f16-font);
+    text-anchor: middle;
+    dominant-baseline: central;
+    pointer-events: none;
+    user-select: none;
+}
+
+.unit-altitude {
+    fill: #101a22;
+    font: 700 9px/1 var(--f16-mono);
+    text-anchor: middle;
+    paint-order: stroke;
+    stroke: rgba(255, 255, 255, .95);
+    stroke-width: 2.6px;
+    stroke-linejoin: round;
+    pointer-events: none;
+    user-select: none;
+}
+
+.unit-damage {
+    pointer-events: none;
+}
+
+/* 当前行动的飞机：加粗描边 + 白色光晕 */
+.unit.selected .unit-base {
+    stroke-width: 3.2;
+    filter: drop-shadow(0 0 3px rgba(255, 255, 255, .95));
+}
+
+/* 本回合已行动过：压暗 */
+.unit.spent {
+    opacity: .5;
+}
+
+/* 同格堆叠：错开后描边细一点，避免糊成一团 */
+.unit.stacked .unit-base {
+    stroke-width: 1.6;
+    /* 白色外描边让错开的算子互相分离，不糊成一团 */
+    paint-order: stroke;
+    filter: drop-shadow(0 0 1.5px rgba(255, 255, 255, .95));
+}
+
+.unit.stacked .unit-number {
+    font-size: 7px;
+}
+
+/* 受损：虚线边框 */
+.unit.damaged .unit-base {
+    stroke-dasharray: 4 2.5;
+}
+
+/* ---------- 指北针 ---------- */
+.map-compass {
+    opacity: .82;
+    pointer-events: none;
+}

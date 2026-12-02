@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>F-16 战术空战棋</title>
+    <link rel="stylesheet" href="/fonts/fonts.css">
+    <link rel="stylesheet" href="/common/client.css">
+    <link rel="stylesheet" href="play.css?v=20260921v01">
+    <script defer src="/common/client.js?v=20260829v01"></script>
+    <script defer src="data.js?v=20260829v01"></script>
+    <script defer src="modules/map-geometry.js?v=20260921v01"></script>
+    <script defer src="modules/map-renderer.js?v=20260921v01"></script>
+    <script defer src="play.js?v=20260921v01"></script>
+</head>
+<body>
+    <header>
+        <div id="toolbar">
+            <details>
+                <summary><img src="/images/cog.svg" alt="菜单"></summary>
+                <menu></menu>
+            </details>
+        </div>
+    </header>
+
+    <aside>
+        <div id="roles"></div>
+        <div id="log"></div>
+    </aside>
+
+    <main data-min-zoom="0.5" data-max-zoom="1.5">
+        <div id="mapwrap">
+            <div id="map">
+                <div id="map_canvas" aria-live="polite"></div>
+                <p id="development_notice">等待地图与剧本数据。</p>
+            </div>
+        </div>
+    </main>
+
+    <footer id="status"></footer>
+</body>
+</html>

@@ -1,0 +1,705 @@
+"use strict"
+
+// ============================================================================
+// F-16 战隼 · 对局客户端
+//
+// 与平台的分工（沿用 /common/client.js 的约定，和 empire-of-the-sun、
+// paths-of-glory 一致）：
+//
+//   header  #toolbar   模块自己的按钮（这里放三个展示区面板开关）
+//           #prompt    提示文字，由 on_prompt() 提供
+//           #actions   操作按钮，由本模块填充
+//   aside   #roles     平台填充角色卡
+//           #turn_info 本模块填充回合进度
+//           #log       平台填充战报
+//   main    地图 + 算子（pan/zoom 由平台接管）
+//   footer  #status    状态条
+// ============================================================================
+
+let status_line = null
+let map_canvas = null
+let static_map_layout = null
+let rendered_map_key = null
+let rendered_map_model = null
+let action_panel = null
+
+// ---------------------------------------------------------------------------
+// 地图
+// ---------------------------------------------------------------------------
+
+function normalizeMapLayout(layout) {
+    if (!Array.isArray(layout) || layout.length === 0)
+        return ["A"]
+    return layout.map((entry, index) =>
+        typeof entry === "string" ? entry : (entry && entry.id) || String.fromCharCode(65 + index))
+}
+
+// 指北针。规则书 2.0 节：地图左上角，表示机头方向时使用它的数值。
+// 用线稿版（透明底），叠在格网上仍能看清底下的格号。
+function addCompass(model, container) {
+    const svg = container && container.querySelector ? container.querySelector("svg") : null
+    if (!svg || svg.querySelector("image.map-compass"))
+        return
+    const size = 62
+    const image = document.createElementNS("http://www.w3.org/2000/svg", "image")
+    image.setAttribute("class", "map-compass")
+    image.setAttribute("href", "images/sky/compass.png")
+    image.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "images/sky/compass.png")
+    image.setAttribute("x", String(model.padding + 2))
+    image.setAttribute("y", String(model.padding + 6))
+    image.setAttribute("width", String(size))
+    image.setAttribute("height", String(size))
+    image.setAttribute("preserveAspectRatio", "xMidYMid meet")
+    svg.appendChild(image)
+}
+
+function renderMapLayout(layout) {
+    if (!map_canvas)
+        map_canvas = document.getElementById("map_canvas")
+    if (!map_canvas || typeof F16MapRenderer === "undefined")
+        return
+    const mapIds = normalizeMapLayout(layout)
+    const key = mapIds.join("|")
+    if (key === rendered_map_key)
+        return
+    const model = F16MapRenderer.renderMap(mapIds, map_canvas)
+    rendered_map_key = key
+    rendered_map_model = model
+    addCompass(model, map_canvas)
+    applyMapSize(model)
+    renderUnitLayer()
+}
+
+// 把地图的逻辑尺寸交给平台。
+//
+// 平台的 client.js 用 main.dataset.mapWidth/mapHeight 做缩放与适配计算，
+// 并暴露了全局的 update_map_size(w, h) 作为模块侧入口。
+// #map / #mapwrap 还需要显式像素尺寸（参照 paths-of-glory 的写法）：
+// #map 会被 flex 压扁，量不到尺寸时适配判定恒假，地图只能露出一角。
+function applyMapSize(model) {
+    if (!model || !Number.isFinite(model.width) || !Number.isFinite(model.height))
+        return
+    const map = document.getElementById("map")
+    const wrap = document.getElementById("mapwrap")
+    if (map) {
+        map.style.width = model.width + "px"
+        map.style.height = model.height + "px"
+    }
+    if (wrap) {
+        wrap.style.width = model.width + "px"
+        wrap.style.height = model.height + "px"
+    }
+    if (typeof update_map_size !== "function")
+        return
+
+    update_map_size(model.width, model.height)
+
+    // 地图尺寸变了就重新选一次适配方式。
+    //
+    // 为什么不能只认"首次"：模块会先用 static_view 的 mapLayout 渲染一次
+    // （可能只有 1 张图），随后收到 state 再用真实 mapLayout 重渲染
+    // （巴基斯坦/后卫行动是 A+B+C 三张，高约 2330px）。若沿用单图算出的
+    // 缩放，长图会被压到 0.28 倍，六角格编号完全看不清。
+    //
+    // 为什么需要补这一步：client.js 初始化早于地图绘制，它读到的 map_h 是 0，
+    // 自动适配判定（map_h > clientHeight）恒假，于是地图以 1:1 显示、右半边被切。
+    const fit_key = model.width + "x" + model.height
+    if (!wrap || wrap.dataset.fitted_size === fit_key)
+        return
+    wrap.dataset.fitted_size = fit_key
+
+    let saved = null
+    try {
+        const title = (typeof params !== "undefined" && params && params.title_id) ? params.title_id : "f16-rtt"
+        saved = localStorage.getItem(title + "/map-fit")
+    } catch (error) { /* 隐私模式下 localStorage 可能不可用 */ }
+    if (saved)
+        return
+
+    const scroller = document.querySelector("main")
+    if (!scroller)
+        return
+    if (model.width <= scroller.clientWidth && model.height <= scroller.clientHeight)
+        return
+
+    // 选择适配方式：
+    //   单张地图（宽高比接近可视区）-> both，整图一眼看全；
+    //   多张地图纵向叠放（如巴基斯坦/后卫行动的 A+B+C，高约 2330px）-> width，
+    //   否则整图适配会把缩放压到 0.28 倍，六角格编号根本看不清。
+    //   按宽度适配后格子仍可读，纵向滚动浏览。
+    const scale_x = scroller.clientWidth / model.width
+    const scale_y = scroller.clientHeight / model.height
+    wrap.dataset.fit = (scale_y < scale_x * 0.6) ? "width" : "both"
+    if (typeof update_zoom === "function")
+        update_zoom()
+}
+
+// 飞机算子层。数据来自 view.aircraft，坐标是逻辑轴向 {q,r}。
+function renderUnitLayer() {
+    if (!rendered_map_model || typeof F16MapUnits === "undefined")
+        return
+    if (typeof view === "undefined" || !view || !Array.isArray(view.aircraft))
+        return
+    // 本回合已行动过的单位：initiativeOrder 里排在当前单位之前的
+    const order = Array.isArray(view.initiativeOrder) ? view.initiativeOrder : []
+    const current = view.currentAircraftId
+    const pos = order.indexOf(current)
+    const spent = pos > 0 ? order.slice(0, pos) : []
+    try {
+        F16MapUnits.renderUnits(view.aircraft, rendered_map_model, map_canvas, {
+            selectedId: current,
+            spentIds: spent
+        })
+    } catch (error) {
+        if (typeof console !== "undefined")
+            console.warn("renderUnitLayer failed: " + (error && error.message))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 展示区面板（飞机 / 高度 / 操作）—— 规则 5.0 的三张表
+//
+// 三个面板都渲染 view.aircraft 的**全部**单位（双方都在里面），
+// 所以玩家能同时看到自己和对面的飞机、高度、弹药。
+// ---------------------------------------------------------------------------
+
+const ALT_MIN = 0
+const ALT_MAX = 37
+
+function escapeHtml(text) {
+    return String(text).replace(/[&<>"']/g, ch => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    })[ch])
+}
+
+function sideLabel(owner) {
+    return owner === "Blue" ? "蓝" : owner === "Red" ? "红" : String(owner || "?")
+}
+
+function sideClass(owner) {
+    return "side-" + String(owner || "").toLowerCase()
+}
+
+function aircraftName(aircraft) {
+    const names = aircraft.name || {}
+    return names.zh || names.en || aircraft.aircraftTypeId || "?"
+}
+
+function aircraftNameShort(aircraft) {
+    const names = aircraft.name || {}
+    return names.en || aircraft.aircraftTypeId || "?"
+}
+
+// 逻辑坐标 -> 纸面格号。越界（已飞出地图）返回提示文字而不是抛错。
+function aircraftHex(aircraft) {
+    if (!aircraft.position)
+        return "未部署"
+    if (typeof F16MapGeometry === "undefined")
+        return "?"
+    try {
+        return F16MapGeometry.logicalToPaperHex(aircraft.position).code
+    } catch (error) {
+        return "界外"
+    }
+}
+
+function aircraftStateText(aircraft) {
+    if (aircraft.crashed) return "坠毁"
+    if (aircraft.exited) return "飞出"
+    if (aircraft.damageState === "damaged" || aircraft.status === "damaged") return "受损"
+    if (!aircraft.deployed) return "待部署"
+    return "正常"
+}
+
+function openPanel(key) {
+    const dropdown = document.getElementById("panel_dropdown")
+    if (!dropdown)
+        return
+    const button = document.querySelector('#toolbar button[data-panel="' + key + '"]')
+    const already = !dropdown.hidden && button && button.classList.contains("active")
+    if (already) {
+        dropdown.hidden = true
+        for (const b of document.querySelectorAll("#toolbar .panel_btn"))
+            b.classList.remove("active")
+        return
+    }
+    dropdown.hidden = false
+    for (const b of document.querySelectorAll("#toolbar .panel_btn"))
+        b.classList.toggle("active", b.dataset.panel === key)
+    for (const page of document.querySelectorAll("#panel_body .panel_page"))
+        page.classList.toggle("active", page.id === "panel_" + key)
+}
+
+function bindPanelButtons() {
+    for (const button of document.querySelectorAll("#toolbar .panel_btn"))
+        button.onclick = () => openPanel(button.dataset.panel)
+}
+
+// --- 飞机面板：每架一条，双方都列 ---
+function renderAircraftPanel(list, current) {
+    const page = document.getElementById("panel_aircraft")
+    if (!page)
+        return
+    const order = ["Blue", "Red"]
+    const owners = order.concat(list.map(a => a.owner).filter(o => order.indexOf(o) < 0))
+    const groups = []
+    for (const owner of owners) {
+        const units = list.filter(a => a.owner === owner)
+        if (!units.length)
+            continue
+        const rows = units.map(a => {
+            const cls = "ac_chip " + sideClass(a.owner) +
+                (a.id === current ? " current" : "") +
+                (a.crashed || a.exited ? " gone" : "") +
+                (a.damageState === "damaged" || a.status === "damaged" ? " damaged" : "")
+            const heading = (a.heading === null || a.heading === undefined) ? "—"
+                : (typeof F16MapGeometry !== "undefined" ? F16MapGeometry.internalHeadingToPaper(a.heading) : a.heading)
+            return '<span class="' + cls + '">' +
+                '<b class="ac_no">' + (a.id + 1) + '</b>' +
+                '<span class="ac_name">' + escapeHtml(aircraftName(a)) + '</span>' +
+                '<span class="ac_hex">' + escapeHtml(aircraftHex(a)) + '</span>' +
+                '<span class="ac_alt">高 ' + (a.altitude === null || a.altitude === undefined ? "—" : a.altitude) + '</span>' +
+                '<span class="ac_hdg">向 ' + heading + '</span>' +
+                '<span class="ac_state">' + escapeHtml(aircraftStateText(a)) + '</span>' +
+                '</span>'
+        }).join("")
+        groups.push('<div class="ac_group ' + sideClass(owner) + '">' +
+            '<span class="ac_side">' + sideLabel(owner) + '</span>' + rows + '</div>')
+    }
+    page.innerHTML = groups.join("") || '<span class="panel_empty">暂无飞机单位</span>'
+}
+
+// --- 高度面板：规则 5.2 的高度表，0-37，双方标记都放上去 ---
+function renderAltitudePanel(list, current) {
+    const page = document.getElementById("panel_altitude")
+    if (!page)
+        return
+    const placed = list.filter(a => a.altitude !== null && a.altitude !== undefined && !a.crashed)
+    let html = '<div class="alt_scale">'
+    for (let alt = ALT_MAX; alt >= ALT_MIN; --alt) {
+        const marks = placed.filter(a => Number(a.altitude) === alt).map(a =>
+            '<i class="alt_mark ' + sideClass(a.owner) + (a.id === current ? " current" : "") + '">' + (a.id + 1) + '</i>'
+        ).join("")
+        const labeled = alt % 5 === 0
+        html += '<div class="alt_cell' + (labeled ? " labeled" : "") + (marks ? " has_marks" : "") + '">' +
+            '<span class="alt_marks">' + marks + '</span>' +
+            '<span class="alt_num">' + (labeled ? alt : "") + '</span>' +
+            '</div>'
+    }
+    html += '</div>'
+    page.innerHTML = html
+}
+
+// --- 操作面板：规则 5.1 的武装位置表，每机 C / HS / RH 三个框 ---
+function renderArmamentPanel(list, current) {
+    const page = document.getElementById("panel_armament")
+    if (!page)
+        return
+    const order = ["Blue", "Red"]
+    const owners = order.concat(list.map(a => a.owner).filter(o => order.indexOf(o) < 0))
+    const blocks = []
+    for (const owner of owners) {
+        const units = list.filter(a => a.owner === owner)
+        if (!units.length)
+            continue
+        const rows = units.map(a => {
+            const ammo = a.ammo || {}
+            const cls = "am_row" + (a.id === current ? " current" : "") +
+                (a.crashed || a.exited ? " gone" : "")
+            const cell = (value, kind) => {
+                const v = (value === null || value === undefined) ? 0 : value
+                return '<span class="am_box ' + kind + (v > 0 ? "" : " empty") + '">' + v + '</span>'
+            }
+            return '<div class="' + cls + '">' +
+                '<span class="am_no ' + sideClass(a.owner) + '">' + sideLabel(a.owner) + (a.id + 1) + '</span>' +
+                '<span class="am_name">' + escapeHtml(aircraftNameShort(a)) + '</span>' +
+                cell(ammo.gun, "gun") + cell(ammo.hs, "hs") + cell(ammo.rh, "rh") +
+                '</div>'
+        }).join("")
+        blocks.push('<div class="am_block ' + sideClass(owner) + '">' +
+            '<div class="am_head"><span class="am_no">' + sideLabel(owner) + '</span>' +
+            '<span class="am_name">机型</span>' +
+            '<span class="am_box gun">C</span><span class="am_box hs">HS</span><span class="am_box rh">RH</span>' +
+            '</div>' + rows + '</div>')
+    }
+    page.innerHTML = blocks.join("") || '<span class="panel_empty">暂无飞机单位</span>'
+}
+
+function renderPanels() {
+    if (typeof view === "undefined" || !view || !Array.isArray(view.aircraft))
+        return
+    const list = view.aircraft
+    const current = view.currentAircraftId
+    try {
+        renderAircraftPanel(list, current)
+        renderAltitudePanel(list, current)
+        renderArmamentPanel(list, current)
+    } catch (error) {
+        if (typeof console !== "undefined")
+            console.warn("renderPanels failed: " + (error && error.message))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 操作按钮 -> header 的 #actions（平台约定的位置）
+// ---------------------------------------------------------------------------
+
+function actionLabel(name) {
+    return ({
+        deploy_hex: "部署格", deploy_heading: "纸面航向", deploy_altitude: "初始高度",
+        flight_state: "飞行状态", choose_flight_state: "飞行状态",
+        movement_value: "移动力", altitude_change: "高度变化", turn_value: "转向次数",
+        move_forward: "向前移动", turn_left: "左转", turn_right: "右转",
+        finish_move: "结束移动", attack_weapon: "攻击武器", attack_target: "攻击目标",
+        skip_attack: "放弃攻击", rh_target: "发射RH", skip_rh_launch: "放弃RH发射",
+        resolve_rh: "判定RH", abort_rh_guidance: "中止RH导引", radar_target: "尝试雷达锁定",
+        clear_radar_lock: "解除雷达锁定",
+        rudder_roll_left: "左侧舵滚转", rudder_roll_right: "右侧舵滚转",
+        finish_with_immelmann: "殷麦曼回旋并结束", finish_with_split_s: "分裂S并结束",
+        gun_target: "航炮目标", fire_gun: "航炮目标", skip_gun_attack: "放弃航炮"
+    })[name] || name
+}
+
+// ---------------------------------------------------------------------------
+// 竖直高度表（规则 5.2）—— 侧边栏左边那一列
+//
+// 高度表本来就是竖着的 0-37 层，横排完全没法看。
+// 当服务器提供 deploy_altitude 时，点某一层直接选该高度。
+// ---------------------------------------------------------------------------
+
+function renderAltitudeStrip() {
+    const strip = document.getElementById("altitude_strip")
+    if (!strip)
+        return
+    const list = (typeof view !== "undefined" && view && Array.isArray(view.aircraft)) ? view.aircraft : []
+    const current = (typeof view !== "undefined" && view && view.currentAircraftId)
+    const placed = list.filter(a => a.altitude !== null && a.altitude !== undefined && !a.crashed)
+
+    // 服务器允许选的高度（部署阶段）
+    const offered = (typeof view !== "undefined" && view && view.actions && Array.isArray(view.actions.deploy_altitude))
+        ? view.actions.deploy_altitude.map(Number) : []
+    const selectable = offered.length > 0
+
+    let html = ""
+    for (let alt = ALT_MAX; alt >= ALT_MIN; --alt) {
+        const marks = placed.filter(a => Number(a.altitude) === alt).map(a =>
+            '<i class="as_mark ' + sideClass(a.owner) + (a.id === current ? " current" : "") + '">' + (a.id + 1) + '</i>'
+        ).join("")
+        const labeled = alt % 5 === 0
+        const canPick = selectable && offered.indexOf(alt) >= 0
+        html += '<div class="as_row' + (labeled ? " labeled" : "") +
+            (marks ? " has_marks" : "") + (canPick ? " pickable" : "") +
+            '" data-alt="' + alt + '">' +
+            '<span class="as_num">' + (labeled ? alt : "") + '</span>' +
+            '<span class="as_marks">' + marks + '</span>' +
+            '</div>'
+    }
+    strip.innerHTML = '<div class="as_title">高度</div>' + html
+
+    if (selectable) {
+        for (const row of strip.querySelectorAll(".as_row.pickable")) {
+            row.onclick = () => send_action("deploy_altitude", Number(row.dataset.alt))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 操作面板（常驻）—— 游戏的核心交互
+//
+// 这是玩家真正"下手"的地方：每一步都从这里点。
+// 动作来自服务器下发的 view.actions，值有两种形态：
+//   - 数组：需要选一个值（部署格 / 纸面航向 / 初始高度 / 飞行状态）
+//   - 数字 1：无参动作，点一下即发（向前移动 / 左转 / 右转 / 结束移动 / 放弃攻击）
+//
+// 取值少的（<= 12）直接铺成一排按钮，一点即发；
+// 取值多的（deploy_hex 可能有几百个格）用下拉 + 确认。
+// ---------------------------------------------------------------------------
+
+// 飞行状态 5x5：行 = 操纵杆前后，列 = 操纵杆左右（规则 5.3）
+const FLIGHT_ROW = {
+    rapid_climb: "急速爬升", climb: "爬升", level: "水平",
+    dive: "下降", rapid_dive: "急速下降"
+}
+const FLIGHT_COL = {
+    sharp_left: "急左", left: "左", straight: "直行", right: "右", sharp_right: "急右"
+}
+
+function flightStateLabel(id) {
+    const text = String(id)
+    for (const row of Object.keys(FLIGHT_ROW)) {
+        if (text === row || text.startsWith(row + "_")) {
+            const col = text.slice(row.length + 1)
+            const colText = FLIGHT_COL[col] || col
+            return FLIGHT_ROW[row] + (colText === "直行" ? "直行" : colText + "回旋")
+        }
+    }
+    return text
+}
+
+// 纸面航向 1-6。内部朝向 0 是正上，对应纸面 6，顺时针 1,2,3,4,5。
+const HEADING_LABEL = {
+    "6": "6 ↑ 北", "1": "1 ↗ 东北", "2": "2 ↘ 东南",
+    "3": "3 ↓ 南", "4": "4 ↙ 西南", "5": "5 ↖ 西北"
+}
+
+function choiceLabel(name, value) {
+    const text = String(value)
+    if (name === "flight_state" || name === "choose_flight_state")
+        return flightStateLabel(text)
+    if (name === "deploy_heading")
+        return HEADING_LABEL[text] || text
+    if (name === "deploy_altitude")
+        return "高度 " + text
+    if (name === "movement_value")
+        return "移动力 " + text
+    return text
+}
+
+// 数值型动作要把字符串转回数字；deploy_hex 是格号字符串，必须保持原样
+function coerceActionValue(name, value) {
+    if (name === "deploy_hex")
+        return value
+    return /^-?\d+$/.test(String(value)) ? Number(value) : value
+}
+
+function makeActionButton(label, className, onClick) {
+    const button = document.createElement("button")
+    button.type = "button"
+    button.className = className
+    button.textContent = label
+    button.onclick = onClick
+    return button
+}
+
+// 飞行状态表 5x5 可点网格。
+// 行 = 操纵杆前后（急速爬升/爬升/水平/下降/急速下降），
+// 列 = 操纵杆左右（急左/左/直行/右/急右）。
+// 服务器只下发当前可选的格，其余格子置灰。
+const FLIGHT_ROWS = ["rapid_climb", "climb", "level", "dive", "rapid_dive"]
+const FLIGHT_COLS = ["sharp_left", "left", "straight", "right", "sharp_right"]
+
+function buildFlightStateGrid(values, actionName) {
+    const offered = new Set(values.map(String))
+    const grid = document.createElement("div")
+    grid.className = "fs_grid"
+    for (const row of FLIGHT_ROWS) {
+        for (const col of FLIGHT_COLS) {
+            const id = row + "_" + col
+            const cell = document.createElement("button")
+            cell.type = "button"
+            cell.className = "fs_cell"
+            cell.dataset.state = id
+            cell.title = flightStateLabel(id)
+            // 格子里放两个短字：上排是升降，下排是左右
+            cell.innerHTML = '<i>' + (FLIGHT_ROW[row] || row).slice(0, 2) + '</i>' +
+                '<b>' + (FLIGHT_COL[col] || col) + '</b>'
+            if (offered.has(id)) {
+                cell.classList.add("selectable")
+                cell.onclick = () => send_action(actionName, id)
+            } else {
+                cell.disabled = true
+            }
+            grid.appendChild(cell)
+        }
+    }
+    return grid
+}
+
+function renderActions() {
+    const bar = document.getElementById("action_bar")
+    if (!bar)
+        return
+    const actions = (typeof view !== "undefined" && view && view.actions) || {}
+    const entries = Object.entries(actions)
+
+    // 没有可选动作时把操作面板收起来，给地图让位
+    if (!entries.length) {
+        bar.hidden = true
+        bar.replaceChildren()
+        return
+    }
+    bar.hidden = false
+    bar.replaceChildren()
+
+    const head = document.createElement("div")
+    head.className = "ab_head"
+    const title = document.createElement("span")
+    title.className = "ab_title"
+    title.textContent = "操作"
+    head.appendChild(title)
+    const prompt = document.createElement("span")
+    prompt.className = "ab_prompt"
+    prompt.textContent = (typeof view !== "undefined" && view && view.prompt) || ""
+    head.appendChild(prompt)
+    bar.appendChild(head)
+
+    const controls = document.createElement("div")
+    controls.className = "ab_controls"
+    bar.appendChild(controls)
+
+    for (const [name, values] of entries) {
+        const label = actionLabel(name)
+
+        // 无参动作：点一下即发
+        if (!Array.isArray(values) || !values.length) {
+            controls.appendChild(makeActionButton(label, "ab_action", () => send_action(name, null)))
+            continue
+        }
+
+        const group = document.createElement("div")
+        group.className = "ab_group"
+        const cap = document.createElement("span")
+        cap.className = "ab_cap"
+        cap.textContent = label
+        group.appendChild(cap)
+
+        // 飞行状态表（规则 5.3）：25 格本来就是 5x5 的操纵杆位置图，
+        // 摊成下拉完全丢掉了"位置"的含义，所以单独渲染成可点网格。
+        if ((name === "flight_state" || name === "choose_flight_state") && values.length >= 20) {
+            group.appendChild(buildFlightStateGrid(values, name))
+            controls.appendChild(group)
+            continue
+        }
+
+        if (values.length <= 12) {
+            // 少量取值：铺成一排，一点即发（航向 6 个、高度若干）
+            for (const value of values) {
+                group.appendChild(makeActionButton(
+                    choiceLabel(name, value), "ab_choice",
+                    () => send_action(name, coerceActionValue(name, value))))
+            }
+        } else {
+            // 取值太多：下拉 + 确认
+            const select = document.createElement("select")
+            select.setAttribute("aria-label", label)
+            for (const value of values) {
+                const option = document.createElement("option")
+                option.value = String(value)
+                option.textContent = choiceLabel(name, value)
+                select.appendChild(option)
+            }
+            group.appendChild(select)
+            group.appendChild(makeActionButton("确认" + label, "ab_confirm",
+                () => send_action(name, coerceActionValue(name, select.value))))
+        }
+        controls.appendChild(group)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 回合进度 -> aside 的 #turn_info（平台约定的位置）
+// ---------------------------------------------------------------------------
+
+function renderTurnInfo() {
+    const host = document.getElementById("turn_info")
+    if (!host)
+        return
+    if (typeof view === "undefined" || !view) {
+        host.replaceChildren()
+        return
+    }
+    const turn = Number.isFinite(view.turn) ? view.turn : 1
+    const limit = Number.isFinite(view.turnLimit) ? view.turnLimit : null
+    const phase = typeof view.phase === "string" ? view.phase : (view.state || "-")
+    const active = typeof view.active === "string" ? view.active : "None"
+    const pct = limit ? Math.min(100, Math.round((turn / limit) * 100)) : 0
+    const current = Array.isArray(view.aircraft)
+        ? view.aircraft.find(a => a.id === view.currentAircraftId)
+        : null
+
+    let html = '<div class="turn_bar"><i style="width:' + pct + '%"></i></div>' +
+        '<div class="turn_line"><span class="turn_k">回合</span><span class="turn_v">' +
+        turn + (limit ? " / " + limit : "") + '</span></div>' +
+        '<div class="turn_line"><span class="turn_k">阶段</span><span class="turn_v">' + escapeHtml(phase) + '</span></div>' +
+        '<div class="turn_line"><span class="turn_k">当前</span><span class="turn_v ' + sideClass(active) + '">' +
+        sideLabel(active) + (current ? " " + (current.id + 1) + " " + escapeHtml(aircraftNameShort(current)) : "") +
+        '</span></div>'
+
+    if (view.factions) {
+        const parts = Object.values(view.factions)
+        if (parts.length)
+            html += '<div class="turn_line"><span class="turn_k">阵营</span><span class="turn_v">' +
+                escapeHtml(parts.join(" vs ")) + '</span></div>'
+    }
+    if (view.scores)
+        html += '<div class="turn_line"><span class="turn_k">比分</span><span class="turn_v">' +
+            view.scores.player1 + " : " + view.scores.player2 + '</span></div>'
+    if (view.victory)
+        html += '<div class="turn_line victory">' + escapeHtml(String(view.victory)) + '</div>'
+
+    // 双方单位一览（紧凑），与上面板的"飞机面板"互补
+    if (Array.isArray(view.aircraft)) {
+        const rows = view.aircraft.map(a => {
+            const cls = "ti_unit " + sideClass(a.owner) +
+                (a.id === view.currentAircraftId ? " current" : "") +
+                (a.crashed || a.exited ? " gone" : "")
+            const heading = (a.heading === null || a.heading === undefined) ? "—"
+                : (typeof F16MapGeometry !== "undefined" ? F16MapGeometry.internalHeadingToPaper(a.heading) : a.heading)
+            return '<div class="' + cls + '">' +
+                '<span class="ti_no">' + sideLabel(a.owner) + (a.id + 1) + '</span>' +
+                '<span class="ti_name">' + escapeHtml(aircraftNameShort(a)) + '</span>' +
+                '<span class="ti_hex">' + escapeHtml(aircraftHex(a)) + '</span>' +
+                '<span class="ti_alt">' + (a.altitude === null || a.altitude === undefined ? "—" : a.altitude) + '</span>' +
+                '<span class="ti_hdg">' + heading + '</span>' +
+                '</div>'
+        }).join("")
+        html += '<div class="ti_list">' + rows + '</div>'
+    }
+
+    host.innerHTML = html
+}
+
+// ---------------------------------------------------------------------------
+// 平台回调
+// ---------------------------------------------------------------------------
+
+function on_init(scenario, options, static_view) {
+    void scenario
+    void options
+    static_map_layout = (static_view && static_view.mapLayout) || null
+    map_canvas = document.getElementById("map_canvas")
+    status_line = document.getElementById("status")
+    bindPanelButtons()
+    renderAltitudeStrip()
+    renderMapLayout(static_map_layout)
+}
+
+function on_update() {
+    if (typeof view === "undefined" || !view)
+        return
+    if (!status_line)
+        status_line = document.getElementById("status")
+    renderMapLayout(view.mapLayout || static_map_layout)
+    renderUnitLayer()
+    renderPanels()
+    renderActions()
+    renderAltitudeStrip()
+    renderTurnInfo()
+
+    if (status_line) {
+        const turn = Number.isFinite(view.turn) ? view.turn : "-"
+        const active = typeof view.active === "string" ? view.active : "None"
+        const phase = typeof view.phase === "string" ? view.phase : (view.state || "-")
+        const limit = Number.isFinite(view.turnLimit) ? "/" + view.turnLimit : ""
+        const factions = view.factions ? Object.values(view.factions).join(" vs ") : ""
+        const score = view.scores ? " · 比分 " + view.scores.player1 + ":" + view.scores.player2 : ""
+        status_line.textContent = "回合 " + turn + limit + " · 阶段 " + phase + " · 当前 " + active +
+            (factions ? " · " + factions : "") + score + (view.victory ? " · " + view.victory : "")
+    }
+}
+
+function on_log(text, i) {
+    void i
+    const row = document.createElement("div")
+    row.textContent = String(text)
+    return row
+}
+
+function on_prompt(text) {
+    return String(text)
+}
+
+function on_reply(q, params) {
+    void q
+    void params
+}

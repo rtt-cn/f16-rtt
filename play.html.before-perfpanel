@@ -1,0 +1,97 @@
+<!doctype html>
+<!-- vim:set nowrap: -->
+<html lang="zh-CN">
+<head>
+    <meta name="viewport" content="width=device-width, height=device-height, user-scalable=no, interactive-widget=resizes-content, viewport-fit=cover">
+    <meta name="theme-color" content="#444">
+    <meta charset="UTF-8">
+    <title>F-16 战隼</title>
+    <link rel="icon" href="favicon.svg">
+    <link rel="stylesheet" href="/fonts/fonts.css">
+    <link rel="stylesheet" href="/common/client.css">
+    <link rel="stylesheet" href="play.css?v=20261012v08">
+    <script defer src="/common/client.js?v=20260829v01"></script>
+    <script defer src="data.js?v=20260829v01"></script>
+    <script defer src="modules/map-geometry.js?v=20261011v05"></script>
+    <script defer src="modules/map-renderer.js?v=20261011v05"></script>
+    <script defer src="modules/map-units.js?v=20261011v05"></script>
+    <script defer src="play.js?v=20261012v08"></script>
+</head>
+<body>
+
+<!-- 工具栏。平台的 client.js 会往 #toolbar 追加日志/缩放/聊天按钮，
+     并在 header 里自建 #prompt（提示文字）与 #actions（操作按钮）。
+     三个展示区面板按钮与齿轮图标并列，不另起一行。 -->
+<header>
+    <div id="toolbar">
+        <details>
+            <summary><img src="/images/cog.svg" alt="菜单"></summary>
+            <menu>
+                <li><a href="info/rules.html" target="_blank">规则</a>
+                <li><a href="info/reference.html" target="_blank">参考表</a>
+            </menu>
+        </details>
+        <button type="button" class="panel_btn" data-panel="aircraft" title="飞机面板（双方）">
+            <img src="/images/arrow-flights.svg" alt="飞机">
+        </button>
+        <button type="button" id="altitude_toggle" class="toggle_btn active" title="显示/隐藏高度表">
+            <img src="/images/stack.svg" alt="高度表">
+        </button>
+        <button type="button" id="trail_toggle" class="toggle_btn" title="显示/隐藏航迹（最近两次移动）">
+            <img src="/images/sands-of-time.svg" alt="航迹">
+        </button>
+        <button type="button" id="charts_button" title="辅助表：命中判定与游戏流程">
+            <img src="/images/scroll-quill.svg" alt="辅助表">
+        </button>
+        <button type="button" class="panel_btn" data-panel="armament" title="操作面板 / 武装位置表（双方）">
+            <img src="/images/oil-drum.svg" alt="操作">
+        </button>
+    </div>
+</header>
+
+<!-- 情境操作栏：当前动作需要的输入控件。
+     规则 5.3 的飞行状态表（5x5）、航向罗盘、提示文字都放这里。
+     只在需要时出现，不占常驻空间。 -->
+<section id="action_bar" hidden></section>
+
+<!-- 展示区面板：规则 5.0 的三张表（武装位置表 / 高度表 / 飞行状态表），
+     三个页签共用一个浮层。全部显示双方单位。 -->
+<section id="panel_dropdown" hidden>
+    <div id="panel_body">
+        <div id="panel_aircraft" class="panel_page"></div>
+        <div id="panel_armament" class="panel_page"></div>
+    </div>
+</section>
+
+<!-- 竖直高度表（规则 5.2）。0-37 层，双方标记都放上去；
+     当服务器提供 deploy_altitude 时，点某一层即可选择该高度。 -->
+<div id="altitude_strip" aria-label="高度表"></div>
+
+<!-- 侧边栏沿用平台约定的三段结构：#roles / #turn_info / #log，
+     与 empire-of-the-sun、paths-of-glory 一致（client.css 的 aside 就是按这三行排的）。 -->
+<aside>
+    <div id="roles"></div>
+    <div id="turn_info"></div>
+    <div id="log"></div>
+</aside>
+
+<!-- 地图区：只放地图本身。平台会把 main 的子元素包进 pan/zoom 容器。 -->
+<main data-min-zoom="0.5" data-max-zoom="2">
+    <div id="mapwrap">
+        <div id="map">
+            <div id="map_canvas" aria-live="polite"></div>
+        </div>
+    </div>
+</main>
+
+<!-- 辅助表：导弹/机炮命中判定表 + 游戏基本流程（规则书 7.0 / 12.0 / 14.0） -->
+<div id="charts_dialog" class="dialog" hidden>
+    <div class="dialog_header">辅助表<span class="dialog_hint">命中判定与游戏流程</span></div>
+    <div class="dialog_x" id="charts_close">&#x274c;</div>
+    <div class="dialog_body" id="charts_body"></div>
+</div>
+
+<footer id="status"></footer>
+
+</body>
+</html>

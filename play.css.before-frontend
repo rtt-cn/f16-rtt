@@ -1,0 +1,117 @@
+#mapwrap {
+    min-height: 24rem;
+    overflow: auto;
+    padding: 1rem;
+    background: #d8e0e4;
+}
+
+#map {
+    width: max-content;
+    min-width: 100%;
+    min-height: 20rem;
+}
+
+#map_canvas {
+    width: max-content;
+    min-width: 100%;
+}
+
+.hex-map {
+    display: block;
+    max-width: none;
+    background: #e8eef1;
+}
+
+.map-background {
+    fill: #e3eaee;
+}
+
+.hex-shape,
+.unnumbered-half {
+    stroke: #59646b;
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
+}
+
+.column-odd .hex-shape {
+    fill: #dce7eb;
+}
+
+.column-even .hex-shape {
+    fill: #e8eef1;
+}
+
+.unnumbered-half {
+    fill: #cad5da;
+    stroke-dasharray: 3 3;
+}
+
+.hex-label {
+    fill: #30383c;
+    font: 7px/1 sans-serif;
+    text-anchor: middle;
+    dominant-baseline: central;
+    pointer-events: none;
+    user-select: none;
+}
+
+.map-label {
+    fill: #264653;
+    font: bold 15px/1 sans-serif;
+    paint-order: stroke;
+    stroke: #e3eaee;
+    stroke-width: 4px;
+    stroke-linejoin: round;
+}
+
+.map-boundary {
+    fill: none;
+    stroke: #263238;
+    stroke-width: 3;
+    vector-effect: non-scaling-stroke;
+    pointer-events: none;
+}
+
+.map-seam {
+    stroke: #c05a2b;
+    stroke-width: 2;
+    stroke-dasharray: 10 6;
+    vector-effect: non-scaling-stroke;
+    pointer-events: none;
+}
+
+#development_notice {
+    max-width: 36rem;
+    margin: 2rem;
+    padding: 1rem;
+    border: 1px solid #777;
+    background: #f5f5f5;
+    color: #222;
+    line-height: 1.6;
+    text-align: center;
+}
+
+#action_panel {
+    padding: 0 1rem 1rem;
+}
+
+#status {
+    min-height: 1.5rem;
+    padding: 0.5rem 1rem;
+    line-height: 1.5;
+}
+
+@media (max-width: 48rem) {
+    #mapwrap {
+        min-height: 18rem;
+        padding: 0.5rem;
+    }
+
+    #map {
+        min-height: 16rem;
+    }
+
+    #development_notice {
+        margin: 1rem;
+    }
+}

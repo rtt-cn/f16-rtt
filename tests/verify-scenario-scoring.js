@@ -1,0 +1,18 @@
+"use strict"
+const assert = require("assert")
+const rules = require("../rules.js")
+function deployed() { const g = rules.setup(8, rules.default_scenario, {}); return g }
+let g = deployed(), score = rules.calculateScenarioScore(g)
+assert.deepStrictEqual(score.scores, { player1: 0, player2: 0 })
+g.aircraft[2].status = "damaged"; score = rules.calculateScenarioScore(g)
+assert.deepStrictEqual(score.scores, { player1: 1, player2: 0 })
+g.aircraft[2].status = "destroyed"; score = rules.calculateScenarioScore(g)
+assert.deepStrictEqual(score.scores, { player1: 3, player2: 0 })
+g.aircraft[0].status = "destroyed"; score = rules.calculateScenarioScore(g)
+assert.deepStrictEqual(score.scores, { player1: 3, player2: 3 })
+g.log = []; rules.finishScenario(g); assert.equal(g.result, "draw"); assert.equal(g.state, "game_over")
+assert.equal(rules.view(g, g.player1Role).actions, null)
+assert.throws(() => rules.action(g, g.player1Role, "flight_state", "level_straight"))
+g = deployed(); g.aircraft[2].status = "destroyed"; rules.finishScenario(g)
+assert.equal(g.result, "player1"); assert.equal(g.scores.player1, 3)
+console.log("verify-scenario-scoring: final-state scoring, no double count, draw/win and game over passed")

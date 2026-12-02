@@ -1,0 +1,134 @@
+<!doctype html>
+<!-- vim:set nowrap: -->
+<html lang="zh-CN">
+<head>
+    <meta name="viewport" content="width=device-width, height=device-height, user-scalable=no, interactive-widget=resizes-content, viewport-fit=cover">
+    <meta name="theme-color" content="#444">
+    <meta charset="UTF-8">
+    <title>空战基础</title>
+    <link rel="icon" href="favicon.svg">
+    <link rel="stylesheet" href="/fonts/fonts.css">
+    <link rel="stylesheet" href="/common/client.css">
+    <link rel="stylesheet" href="play.css?v=20261016v202958">
+    <script defer src="/common/client.js?v=20260829v01"></script>
+    <script defer src="data/aircraft-cards.js?v=20260921v232211"></script>
+    <script defer src="data.js?v=20261014v194506"></script>
+    <script defer src="modules/map-geometry.js?v=20261016v232510"></script>
+    <script defer src="modules/map-renderer.js?v=20261014v191512"></script>
+    <script defer src="modules/map-units.js?v=20261011v235746"></script>
+    <script defer src="play.js?v=20261016v232221"></script>
+</head>
+<body>
+
+<!-- 工具栏。平台的 client.js 会往 #toolbar 追加日志/缩放/聊天按钮，
+     并在 header 里自建 #prompt（提示文字）与 #actions（操作按钮）。
+     三个展示区面板按钮与齿轮图标并列，不另起一行。 -->
+<header>
+    <div id="toolbar">
+        <details>
+            <summary><img src="/images/cog.svg" alt="菜单"></summary>
+            <menu>
+                <li><a href="info/rules.html" target="_blank">规则</a>
+                <!-- 参考表挪到工具栏按钮了（弹窗化），齿轮里不再重复一份 -->
+
+            </menu>
+        </details>
+        <!-- 原来是飞机面板。初设位置按剧本书重做之后，开局最需要看的是
+             「这个剧本要干什么、飞机摆在哪」—— 面板里的数据侧边栏本来就有。 -->
+        <button type="button" id="scenario_button" title="剧本描述：历史状况 / 初设配置 / 胜利条件 / 特殊规则">
+            <img src="/images/flying-flag.svg" alt="剧本">
+        </button>
+        <button type="button" id="altitude_toggle" class="toggle_btn active" title="显示/隐藏高度表">
+            <img src="/images/stack.svg" alt="高度表">
+        </button>
+        <!-- 顺序：性能面板 -> 参考表 -> 辅助表。
+             参考表这个位置原来放的是「显示航迹」开关 —— 那是**设置项**不是常驻工具，
+             已经挪进齿轮菜单了（见 play.js 的 bindTrailMenuItem）：
+             打表是这游戏里最高频的查表动作，放在工具栏比埋在齿轮里顺手得多。 -->
+        <button type="button" class="panel_btn" data-panel="performance" title="性能面板：飞机性能卡 5x5">
+            <img src="/images/gui_box_maximize.svg" alt="性能卡">
+        </button>
+        <button type="button" id="aspect_button" title="查看方位：点本按钮，再点地图上任一算子，铺出它的前方/侧面/后方区域">
+            <img src="images/aspect.svg?v=20261017v1" alt="方位">
+        </button>
+        <button type="button" id="reference_button" title="参考表：命中判定表 / 战斗结果表 / 游戏流程">
+            <img src="images/reference.svg" alt="参考表">
+        </button>
+        <!-- 辅助表原来借用平台的 scroll-quill.svg —— 而平台自己的「日志」按钮用的就是它，
+             工具栏上出现两个卷轴 ✗ 换成专属的准星图标（辅助表的主题就是命中判定）。 -->
+        <button type="button" id="charts_button" title="辅助表：命中判定与游戏流程">
+            <img src="images/charts.svg" alt="辅助表">
+        </button>
+        <button type="button" class="panel_btn" data-panel="armament" title="操作面板 / 武装位置表（双方）">
+            <img src="/images/oil-drum.svg" alt="操作">
+        </button>
+    </div>
+</header>
+
+<!-- 情境操作栏：当前动作需要的输入控件。
+     规则 5.3 的飞行状态表（5x5）、航向罗盘、提示文字都放这里。
+     只在需要时出现，不占常驻空间。 -->
+<section id="action_bar" hidden></section>
+
+<!-- 展示区面板：规则 5.0 的三张表（武装位置表 / 高度表 / 飞行状态表），
+     三个页签共用一个浮层。全部显示双方单位。 -->
+<section id="panel_dropdown" hidden>
+    <div id="panel_body">
+        <div id="panel_performance" class="panel_page"></div>
+        <div id="panel_aircraft" class="panel_page"></div>
+        <div id="panel_armament" class="panel_page"></div>
+    </div>
+</section>
+
+<!-- 竖直高度表（规则 5.2）。0-37 层，双方标记都放上去；
+     当服务器提供 deploy_altitude 时，点某一层即可选择该高度。 -->
+<div id="altitude_strip" aria-label="高度表"></div>
+
+<!-- 侧边栏沿用平台约定的三段结构：#roles / #turn_info / #log，
+     与 empire-of-the-sun、paths-of-glory 一致（client.css 的 aside 就是按这三行排的）。 -->
+<aside>
+    <div id="roles"></div>
+    <div id="turn_info"></div>
+    <div id="log"></div>
+</aside>
+
+<!-- 地图区：只放地图本身。平台会把 main 的子元素包进 pan/zoom 容器。 -->
+<main data-min-zoom="0.5" data-max-zoom="2">
+    <div id="mapwrap">
+        <div id="map">
+            <div id="map_canvas" aria-live="polite"></div>
+        </div>
+    </div>
+</main>
+
+<!-- 指北针：固定悬浮在地图区右下角。规则书 2.0「地图左上角有表示方位的指北针，
+     表示机头方向时会使用指北针的数值」—— 面板上的「航向 N」靠它对照。 -->
+<div id="compass" aria-label="指北针：机头方向数值"></div>
+
+<!-- 辅助表：导弹/机炮命中判定表 + 游戏基本流程（规则书 7.0 / 12.0 / 14.0） -->
+<!-- 参考表（规则速查）。原来齿轮菜单里是个指向 info/reference.html 的链接，
+     会跳到另一个标签页 —— 打表的时候要来回切。改成弹窗，和辅助表/剧本描述一个形态。 -->
+<div id="reference_dialog" class="dialog" hidden>
+    <div class="dialog_header">参考表<span class="dialog_hint">规则速查</span></div>
+    <div class="dialog_x" id="reference_close">&#x274c;</div>
+    <div class="dialog_body" id="reference_body"></div>
+</div>
+
+<div id="charts_dialog" class="dialog" hidden>
+    <div class="dialog_header">辅助表<span class="dialog_hint">命中判定与游戏流程</span></div>
+    <div class="dialog_x" id="charts_close">&#x274c;</div>
+    <div class="dialog_body" id="charts_body"></div>
+</div>
+
+
+<!-- 剧本描述弹窗：内容全部来自 data/scenarios.js，和规则引擎用的是同一份数据 -->
+<div id="scenario_dialog" class="dialog" hidden>
+    <div class="dialog_header">剧本<span class="dialog_hint" id="scenario_hint"></span></div>
+    <div class="dialog_x" id="scenario_close">&#x274c;</div>
+    <div class="dialog_body" id="scenario_body"></div>
+</div>
+
+<footer id="status"></footer>
+
+</body>
+</html>

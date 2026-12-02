@@ -1,0 +1,860 @@
+"use strict"
+
+const data = require("./data.js")
+
+const ROLES = ["Blue", "Red"]
+const DEVELOPMENT_SCENARIO = "Development Sandbox"
+const KOREA_SCENARIO_ID = "korean-war-1950"
+const KOREA_SCENARIO_NAME = "朝鲜战争1950（练习用剧本2）"
+const PAKISTAN_SCENARIO_ID = "pakistan-air-war-1988"
+const PAKISTAN_SCENARIO_NAME = "巴基斯坦空战1988"
+const LINEBACKER_SCENARIO_ID = "linebacker"
+const LINEBACKER_SCENARIO_NAME = "后卫行动"
+const scenarioData = require("./data/scenarios.js")
+const DEVELOPMENT_PROMPT = "等待录入性能卡、判定表、地图规格和剧本0/1。"
+const MODULE_VERSION = 4
+
+// 这是接口验证用临时剧本，将在录入剧本0和剧本1后替换，不代表原版规则内容。
+exports.roles = ROLES
+exports.scenarios = [KOREA_SCENARIO_NAME, PAKISTAN_SCENARIO_NAME, LINEBACKER_SCENARIO_NAME, DEVELOPMENT_SCENARIO]
+exports.default_scenario = KOREA_SCENARIO_NAME
+
+// RTT commit 3357ce3 calls ready(scenario, options, players) before a game starts.
+// The stored options argument is normally a JSON string; this check is pure and
+// deliberately does not normalize or mutate any caller-owned value.
+exports.ready = function (scenario, options, players) {
+    if (!exports.scenarios.includes(scenario) || !Array.isArray(players) || players.length !== ROLES.length)
+        return false
+    let parsedOptions = options
+    if (typeof options === "string") {
+        try { parsedOptions = JSON.parse(options) }
+        catch (error) { return false }
+    }
+    if (parsedOptions === null || parsedOptions === undefined) parsedOptions = {}
+    if (typeof parsedOptions !== "object" || Array.isArray(parsedOptions)) return false
+    const roles = players.map(player => player && player.role)
+    return ROLES.every(role => roles.filter(value => value === role).length === 1)
+}
+
+function copy_options(options) {
+    if (!options || typeof options !== "object" || Array.isArray(options))
+        return {}
+
+    try {
+        return JSON.parse(JSON.stringify(options))
+    } catch (error) {
+        return {}
+    }
+}
+
+exports.finish = function (state, result, message) {
+    state.state = "game_over"
+    state.active = "None"
+    state.result = result
+    state.victory = message
+    if (Array.isArray(state.log) && typeof message === "string" && message)
+        state.log.push(message)
+    return state
+}
+
+exports.query = function (state, player, q, params) {
+    void state
+    void player
+    void params
+
+    if (q === "module_version")
+        return MODULE_VERSION
+    if (q === "data_schema_version")
+        return data.schema_version
+    return null
+}
+
+const combat = require("./modules/combat.js")
+exports.getGunThreshold = combat.getGunThreshold
+exports.getHsThreshold = combat.getHsThreshold
+exports.getRhThreshold = combat.getRhThreshold
+exports.resolveGunRoll = combat.resolveGunRoll
+exports.resolveMissileRoll = combat.resolveMissileRoll
+exports.validateHsGeometry = combat.validateHsGeometry
+exports.validateRhGeometry = combat.validateRhGeometry
+
+// RTT development sandbox turn-cycle implementation.
+const cards = require("./data/aircraft-cards.js")
+const geometry = require("./modules/map-geometry.js")
+const flightState = require("./modules/flight-state.js")
+const flight = require("./modules/flight-movement.js")
+const gun = require("./modules/gun-combat.js")
+const hs = require("./modules/hs-combat.js")
+const rh = require("./modules/rh-missile.js")
+const radar = require("./modules/radar.js")
+const special = require("./modules/special-maneuvers.js")
+const scenarioFramework = require("./modules/scenario-framework.js")
+const PHASES = ["determine_order", "choose_flight_state", "move_aircraft", "post_move_attack", "choose_attack_target", "rh_resolution", "rh_launch", "end_turn"]
+const clone = value => JSON.parse(JSON.stringify(value))
+const byId = (game, id) => {
+    const unit = game.aircraft.find(a => a.id === id)
+    if (!unit) throw new RangeError("Unknown aircraft: " + id)
+    return unit
+}
+const card = id => {
+    const value = cards.find(c => c.id === id)
+    if (!value) throw new RangeError("Unknown aircraft type: " + id)
+    return value
+}
+function setPhase(game, phase) { game.phase = phase; game.state = phase }
+function makeUnit(id, owner, type, hex, altitude, heading) {
+    const c = card(type)
+    return { id, aircraftId: id, owner, aircraftTypeId: type, name: clone(c.names),
+        position: geometry.paperHexToLogical(1, hex), altitude, heading,
+        lastEntryDirection: null, lastEntryHeading: null,
+        flightStateId: "level_straight", selectedFlightStateId: null,
+        status: "normal", damageState: "normal", exited: false, crashed: false,
+        gunClass: c.combat.gunClass, gunAmmo: c.combat.gunCount || 0, radarValue: c.combat.radarLock,
+        hsCapacity: c.combat.missiles.hs?.count || 0,
+        ammo: { gun: c.combat.gunCount || 0, hs: 0, rh: 0 },
+        weapons: { hs: null, rh: null },
+        attackUsedThisTurn: false, attackTypeUsed: null, readyForAttack: false,
+        gunUsedThisTurn: false, readyForGunAttack: false, radarAttemptedThisTurn: false, actedThisTurn: false }
+}
+function determineInitiativeOrder(game) {
+    const roleOrder = [game.player1Role || ROLES[0], game.player2Role || ROLES[1]]
+    return game.aircraft.filter(a => !a.exited && !a.crashed && a.status !== "destroyed" && a.status !== "exited").slice().sort((a, b) =>
+        a.altitude - b.altitude || roleOrder.indexOf(a.owner) - roleOrder.indexOf(b.owner) || a.id - b.id
+    ).map(a => a.id)
+}
+function profileOptions(unit, stateId) {
+    const p = flight.getFlightProfile(unit.aircraftTypeId, stateId)
+    return { movement: [...p.movementOptions],
+        altitude: p.altitudeChangeOptions.filter(n => unit.altitude + n >= data.altitude.min && unit.altitude + n <= data.altitude.max),
+        turns: p.turnOptions.length ? [...p.turnOptions] : [0] }
+}
+function legalStates(game, unit) {
+    const result = flightState.getReachableFlightStates(unit.flightStateId, unit, unit.damageState)
+    if (result.status !== "ok") return []
+    return result.states.filter(id => {
+        try { const o = profileOptions(unit, id); return o.movement.length && o.altitude.length && o.turns.length }
+        catch (error) { return false }
+    })
+}
+function beginSelection(game) {
+    setPhase(game, "choose_flight_state")
+    while (game.stateSelectionQueue.length) {
+        const unit = byId(game, game.stateSelectionQueue[0])
+        if (!unit.exited && !unit.crashed && unit.status !== "destroyed" && unit.status !== "exited") {
+            game.currentAircraftId = unit.id; game.active = unit.owner; return
+        }
+        game.stateSelectionQueue.shift()
+    }
+    beginMovement(game)
+}
+function autoFill(p) {
+    for (const key of ["movement", "altitude", "turns"])
+        if (p[key] === null && p.options[key].length === 1) p[key] = p.options[key][0]
+}
+function makePlanIfReady(game) {
+    const p = game.pendingSelections
+    if (!p || p.movement === null || p.altitude === null || p.turns === null) return
+    const unit = byId(game, p.aircraftId)
+    game.pendingFlightPlan = flight.createFlightPlan(unit, p.flightStateId,
+        { movementAllowance: p.movement, altitudeChange: p.altitude, turnAllowance: p.turns },
+        { boundaryRule: game.boundaryRule, mapCount: game.mapCount })
+    game.pendingSelections = null
+    unit.altitude = game.pendingFlightPlan.altitude
+}
+function beginUnitMovement(game) {
+    while (game.movementQueue.length) {
+        const unit = byId(game, game.movementQueue[0])
+        if (unit.exited || unit.crashed || unit.status === "destroyed" || unit.status === "exited") { game.movementQueue.shift(); continue }
+        if (!unit.selectedFlightStateId) throw new Error("Aircraft has no selected flight state")
+        game.currentAircraftId = unit.id; game.active = unit.owner
+        // 本次移动的起点与轨迹。日志只记"动作"（从哪到哪），
+        // 逐步的"向前移动/左转/结束移动"不再单独入日志；
+        // 轨迹留着给地图画航迹（保留最近两次）。
+        game.moveTrace = { aircraftId: unit.id, fromPosition: clone(unit.position),
+            fromAltitude: unit.altitude, fromHeading: unit.heading, path: [], turns: 0 }
+        game.pendingSelections = { aircraftId: unit.id, flightStateId: unit.selectedFlightStateId,
+            options: profileOptions(unit, unit.selectedFlightStateId), movement: null, altitude: null, turns: null }
+        autoFill(game.pendingSelections); makePlanIfReady(game); return
+    }
+    beginRhResolutionPhase(game)
+}
+function beginMovement(game) {
+    setPhase(game, "move_aircraft"); game.currentAircraftId = null; game.active = null
+    beginUnitMovement(game)
+}
+function beginTurn(game) {
+    const due = game.aircraft.filter(unit => unit.deployed === false && (unit.entryTurn || 1) <= game.turn).map(unit => unit.id)
+    if (due.length) {
+        game.deploymentQueue = due; game.deploymentReturnPhase = "begin_turn"
+        beginDeploymentUnit(game); return
+    }
+    setPhase(game, "determine_order"); game.active = null; game.currentAircraftId = null
+    game.pendingFlightPlan = null; game.pendingSelections = null; game.pendingAttack = null
+    for (const unit of game.aircraft) {
+        unit.selectedFlightStateId = null; unit.actedThisTurn = false
+        unit.attackUsedThisTurn = false; unit.attackTypeUsed = null; unit.readyForAttack = false
+        unit.gunUsedThisTurn = false; unit.readyForGunAttack = false
+        unit.radarAttemptedThisTurn = false
+    }
+    game.initiativeOrder = determineInitiativeOrder(game)
+    game.stateSelectionQueue = [...game.initiativeOrder]; game.movementQueue = [...game.initiativeOrder]
+    game.rhResolutionQueue = []; game.rhLaunchQueue = []
+    game.log.push(`回合 ${game.turn} 开始。`)
+    game.log.push("行动顺序：" + game.initiativeOrder.map(id => byId(game, id).owner + " #" + id).join(" → "))
+    beginSelection(game)
+}
+function commitPlan(game) {
+    const p = game.pendingFlightPlan
+    if (!p || !p.completed) throw new Error("Flight plan is not complete")
+    const unit = byId(game, p.aircraftId)
+    const trace = (game.moveTrace && game.moveTrace.aircraftId === unit.id) ? game.moveTrace : null
+    Object.assign(unit, { position: clone(p.position), altitude: p.altitude, heading: p.heading,
+        lastEntryDirection: p.lastEntryDirection, lastEntryHeading: p.lastEntryDirection,
+        flightStateId: p.flightStateId, selectedFlightStateId: null,
+        exited: p.exited, crashed: p.crashed, actedThisTurn: true })
+    if (p.exited) { unit.status = "exited"; unit.exitEvent = clone(p.exitEvent) }
+    // 一条日志记完一次移动：从哪到哪、高度变化、回旋次数。
+    // 前缀 [move] 供前端识别成"分栏标题"（侧边栏按每次移动分栏）。
+    if (trace) {
+        const from = paperHexOf(trace.fromPosition)
+        const to = paperHexOf(p.position)
+        const bits = []
+        if (from && to && from !== to) bits.push(from + "→" + to)
+        else if (to) bits.push("停留 " + to)
+        if (trace.fromAltitude !== p.altitude) bits.push("高度 " + trace.fromAltitude + "→" + p.altitude)
+        if (trace.turns) bits.push("回旋 " + trace.turns + " 次")
+        if (p.exited) bits.push("飞出地图")
+        if (p.crashed) bits.push("坠毁")
+        game.log.push("[move]" + unit.owner + " #" + unit.id + " " + unit.name.zh + " " + (bits.join("，") || "原地不动") + "。")
+        // 保留最近两次移动的航迹
+        const trails = Array.isArray(unit.trails) ? unit.trails : []
+        trails.push({ turn: game.turn, path: trace.path, from: clone(trace.fromPosition),
+            to: p.position ? clone(p.position) : null, exited: !!p.exited })
+        unit.trails = trails.slice(-2)
+    }
+    game.moveTrace = null
+    cleanupRadarLocks(game)
+    game.pendingFlightPlan = null; game.pendingSelections = null
+    if (p.exited) {
+        const victory = scenarioFramework.evaluateVictory(game, { includeFallback: false })
+        if (victory) { finishScenario(game, victory); return }
+    }
+    unit.readyForAttack = !rh.isAircraftGuiding(game, unit.id); unit.readyForGunAttack = unit.readyForAttack
+    if (!unit.exited && !unit.crashed && unit.status !== "destroyed" &&
+        (rh.isAircraftGuiding(game, unit.id) || getAvailableAttackWeapons(game, unit.id).length)) {
+        game.pendingAttack = null
+        setPhase(game, "post_move_attack"); game.currentAircraftId = unit.id; game.active = unit.owner; return
+    }
+    finishGunWindow(game, unit)
+}
+function archiveGuidance(game, guidance) {
+    game.rhGuidance = game.rhGuidance.filter(g => g.id !== guidance.id)
+    game.rhHistory.push(guidance)
+}
+function cleanupRadarLocks(game) {
+    const result = radar.cleanupRadarLocks(game)
+    game.radarLocks = result.kept
+    for (const lock of result.removed) {
+        game.radarLockHistory.push(lock)
+        game.log.push(`雷达锁定 ${lock.id} 解除：${lock.reason}。`)
+    }
+    return result
+}
+function cancelRhGuidance(game, guidanceId, reason) {
+    const guidance = game.rhGuidance.find(g => g.id === guidanceId && g.status === "guiding")
+    if (!guidance) return false
+    archiveGuidance(game, { ...guidance, status: "cancelled", endedTurn: game.turn, reason })
+    game.log.push(`RH导引 ${guidance.id} 自动解除：${reason}。`)
+    return true
+}
+function advanceRhResolutionQueue(game) {
+    while (game.rhResolutionQueue.length) {
+        const id = game.rhResolutionQueue[0]
+        const guidance = rh.getActiveGuidanceByLauncher(game, id)
+        if (!guidance || guidance.launchedTurn !== game.turn - 1) { game.rhResolutionQueue.shift(); continue }
+        const launcher = game.aircraft.find(a => a.id === id)
+        if (!launcher) { cancelRhGuidance(game, guidance.id, "launcher_unavailable"); game.rhResolutionQueue.shift(); continue }
+        const precheck = rh.validateRhResolution(game, guidance)
+        if (!precheck.valid && ["launcher_unavailable", "target_unavailable"].includes(precheck.reason)) {
+            cancelRhGuidance(game, guidance.id, precheck.reason); game.rhResolutionQueue.shift(); continue
+        }
+        game.currentAircraftId = id; game.active = launcher.owner; return
+    }
+    beginRhLaunchPhase(game)
+}
+function beginRhResolutionPhase(game) {
+    setPhase(game, "rh_resolution"); game.currentAircraftId = null; game.active = null
+    const eligible = new Set(game.rhGuidance.filter(g => g.status === "guiding" && g.launchedTurn === game.turn - 1).map(g => g.launcherId))
+    game.rhResolutionQueue = game.initiativeOrder.filter(id => eligible.has(id))
+    for (const guidance of [...game.rhGuidance])
+        if (guidance.status === "guiding" && guidance.launchedTurn === game.turn - 1 && !game.rhResolutionQueue.includes(guidance.launcherId))
+            cancelRhGuidance(game, guidance.id, "launcher_unavailable")
+    advanceRhResolutionQueue(game)
+}
+function resolveRhGuidance(game, guidanceId, fixedDice) {
+    const guidance = game.rhGuidance.find(g => g.id === guidanceId && g.status === "guiding")
+    if (!guidance) throw new RangeError("Unknown active RH guidance")
+    const check = rh.validateRhResolution(game, guidance)
+    if (!check.valid) { cancelRhGuidance(game, guidance.id, check.reason); return { result: "cancelled", reason: check.reason } }
+    const dice = fixedDice || [random(6, game) + 1, random(6, game) + 1]
+    const roll = dice[0] + dice[1], result = rh.resolveRhRoll(check.threshold, roll)
+    const target = byId(game, guidance.targetId)
+    if (result === "destroyed") { target.status = "destroyed"; target.damageState = "damaged"; target.readyForAttack = false; target.readyForGunAttack = false }
+    archiveGuidance(game, { ...guidance, status: result === "destroyed" ? "hit" : "missed", endedTurn: game.turn, reason: null })
+    if (game.optionalRadarRules) cleanupRadarLocks(game)
+    clear_undo(game)
+    game.log.push(`RH导弹 ${guidance.id} 判定：距离${check.geometry.range}，2D6=${roll}/标准值${check.threshold}，${result === "destroyed" ? "命中并击落目标" : "未命中"}。`)
+    return { dice, roll, result, threshold: check.threshold, geometry: check.geometry }
+}
+function advanceRhLaunchQueue(game) {
+    while (game.rhLaunchQueue.length) {
+        const id = game.rhLaunchQueue[0], launcher = byId(game, id)
+        game.currentAircraftId = id; game.active = launcher.owner
+        if (rh.isAircraftGuiding(game, id) || rh.getLegalRhTargets(game, id).length ||
+            (game.optionalRadarRules && radar.getRadarLockByLocker(game, id)) ||
+            (game.optionalRadarRules && radar.getLegalRadarTargets(game, id).length)) return
+        game.rhLaunchQueue.shift()
+    }
+    endTurn(game)
+}
+function beginRhLaunchPhase(game) {
+    setPhase(game, "rh_launch"); game.currentAircraftId = null; game.active = null
+    game.rhLaunchQueue = [...game.initiativeOrder]
+    advanceRhLaunchQueue(game)
+}
+function fireRh(game, launcherId, targetId) {
+    const made = rh.createRhGuidance(game, launcherId, targetId)
+    if (!made.valid) throw new RangeError("Illegal RH launch: " + made.reason)
+    const launcher = byId(game, launcherId), target = byId(game, targetId)
+    launcher.ammo.rh = Math.max(0, launcher.ammo.rh - 1)
+    launcher.attackUsedThisTurn = true; launcher.attackTypeUsed = "rh"
+    game.rhGuidance.push(made.guidance); game.nextRhGuidanceId++
+    game.log.push(`${launcher.owner} ${launcher.name.zh}向${target.owner} ${target.name.zh}发射RH导弹（${made.guidance.missileFamily}），开始导引；剩余RH ${launcher.ammo.rh}。`)
+    return made.guidance
+}
+function attemptRadarLock(game, lockerId, targetId, fixedDice) {
+    const check = radar.validateRadarLockAttempt(game, lockerId, targetId)
+    if (!check.valid) throw new RangeError("Illegal radar lock: " + check.reason)
+    const locker = byId(game, lockerId), target = byId(game, targetId)
+    const dice = fixedDice || [random(6, game) + 1, random(6, game) + 1]
+    const roll = dice[0] + dice[1], result = radar.resolveRadarRoll(check.radar.modified, roll)
+    locker.radarAttemptedThisTurn = true
+    if (result === "locked") { const lock = radar.createRadarLock(game, lockerId, targetId); game.radarLocks.push(lock); game.nextRadarLockId++ }
+    clear_undo(game)
+    game.log.push(`${locker.owner} ${locker.name.zh}尝试雷达锁定${target.owner} ${target.name.zh}：2D6=${roll}/修正雷达值${check.radar.modified}，${result === "locked" ? "锁定成功" : "锁定失败"}。`)
+    return { dice, roll, result, radar: check.radar }
+}
+function clearRadarLock(game, lockerId, reason = "player_released") {
+    const lock = radar.getRadarLockByLocker(game, lockerId)
+    if (!lock) return false
+    game.radarLocks = game.radarLocks.filter(item => item.id !== lock.id)
+    game.radarLockHistory.push({ ...lock, status: "cleared", clearedTurn: game.turn, reason })
+    game.log.push(`${byId(game, lockerId).owner} #${lockerId} 主动解除雷达锁定。`)
+    return true
+}
+function finishGunWindow(game, unit) {
+    unit.readyForAttack = false; unit.readyForGunAttack = false; game.pendingAttack = null
+    game.movementQueue.shift(); game.currentAircraftId = null; game.active = null
+    setPhase(game, "move_aircraft"); beginUnitMovement(game)
+}
+function random(range, game) {
+    game.seed = (game.seed * 200105) % 34359738337
+    return game.seed % range
+}
+function clear_undo(game) {
+    game.undo = []; game.rollback = []; game.rollback_state = []
+    game.flags.seal_undo_at = game.log.length
+}
+function fireGun(game, attackerId, targetId, fixedDice) {
+    const check = gun.validateGunAttack(game, attackerId, targetId)
+    if (!check.valid) throw new RangeError("Illegal gun attack: " + check.reason)
+    const attacker = byId(game, attackerId), target = byId(game, targetId)
+    const dice = fixedDice || [random(6, game) + 1, random(6, game) + 1]
+    if (!Array.isArray(dice) || dice.length !== 2 || !dice.every(n => Number.isInteger(n) && n >= 1 && n <= 6))
+        throw new RangeError("Gun dice must be two values from 1 to 6")
+    const rawRoll = dice[0] + dice[1]
+    const radarModifier = game.optionalRadarRules && radar.hasOwnRadarLock(game, attacker.id, target.id) ? -1 : 0
+    const roll = rawRoll + radarModifier
+    const result = gun.resolveGunDamage(check.threshold, roll, target.status)
+    attacker.ammo.gun = Math.max(0, attacker.ammo.gun - 1); attacker.gunAmmo = attacker.ammo.gun
+    attacker.attackUsedThisTurn = true; attacker.attackTypeUsed = "gun"; attacker.gunUsedThisTurn = true
+    if (result === "damaged") { target.status = "damaged"; target.damageState = "damaged" }
+    if (result === "destroyed") { target.status = "destroyed"; target.damageState = "damaged"; target.readyForGunAttack = false }
+    cleanupRadarLocks(game)
+    clear_undo(game)
+    const aspect = { front: "前方", rear_side: "后方侧面", rear: "后方" }[check.geometry.aspect]
+    const outcome = { miss: "未命中", damaged: "损伤", destroyed: "击落" }[result]
+    game.log.push(`${attacker.owner} ${attacker.name.zh}向${target.owner} ${target.name.zh}发动航炮攻击：距离${check.geometry.range}，${aspect}，${check.gunClass}级航炮，掷骰${rawRoll}${radarModifier ? "，自身雷达锁定修正-1" : ""}/有效值${roll}/标准值${check.threshold}，${outcome}；剩余弹药${attacker.ammo.gun}。`)
+    return { dice, rawRoll, radarModifier, roll, result, threshold: check.threshold, geometry: check.geometry }
+}
+function getAvailableAttackWeapons(game, attackerId) {
+    const result = []
+    if (gun.getLegalGunTargets(game, attackerId).length) result.push("gun")
+    if (hs.getLegalHsTargets(game, attackerId).length) result.push("hs")
+    return result
+}
+function fireHs(game, attackerId, targetId, fixedDice) {
+    const check = hs.validateHsAttack(game, attackerId, targetId)
+    if (!check.valid) throw new RangeError("Illegal HS attack: " + check.reason)
+    const attacker = byId(game, attackerId), target = byId(game, targetId)
+    const dice = fixedDice || [random(6, game) + 1, random(6, game) + 1]
+    if (!Array.isArray(dice) || dice.length !== 2 || !dice.every(n => Number.isInteger(n) && n >= 1 && n <= 6))
+        throw new RangeError("HS dice must be two values from 1 to 6")
+    const roll = dice[0] + dice[1], result = combat.resolveMissileRoll(check.threshold, roll)
+    attacker.ammo.hs = Math.max(0, attacker.ammo.hs - 1)
+    attacker.attackUsedThisTurn = true; attacker.attackTypeUsed = "hs"
+    if (result === "destroyed") { target.status = "destroyed"; target.damageState = "damaged"; target.readyForAttack = false; target.readyForGunAttack = false }
+    cleanupRadarLocks(game)
+    clear_undo(game)
+    game.log.push(`${attacker.owner} ${attacker.name.zh}向${target.owner} ${target.name.zh}发射HS导弹（${check.family}）：射程${check.geometry.range}，高度差${check.geometry.altitudeDifference}，目标在前方/攻击机在目标后方，掷骰${roll}/标准值${check.threshold}，${result === "destroyed" ? "命中并击落" : "未命中"}；剩余HS ${attacker.ammo.hs}。`)
+    return { dice, roll, result, threshold: check.threshold, geometry: check.geometry, family: check.family }
+}
+function calculateScenarioScore(game) {
+    const scoring = game.scenarioConfig?.scoring || { destroyed: 3, damaged: 1 }
+    const scores = { player1: 0, player2: 0 }, breakdown = []
+    for (const unit of game.aircraft) {
+        const value = unit.status === "destroyed" ? scoring.destroyed : unit.status === "damaged" ? scoring.damaged : 0
+        const awardedTo = unit.owner === game.player1Role ? "player2" : "player1"
+        scores[awardedTo] += value
+        breakdown.push({ aircraftId: unit.id, owner: unit.owner, aircraftTypeId: unit.aircraftTypeId,
+            status: unit.status, points: value, awardedTo })
+    }
+    return { scores, breakdown }
+}
+function checkScenarioEnd(game) {
+    return !!game.scenarioConfig && game.turn >= game.turnLimit && game.phase === "end_turn"
+}
+function finishScenario(game, predetermined = null) {
+    const score = calculateScenarioScore(game)
+    game.scores = score.scores; game.scoreBreakdown = score.breakdown
+    const evaluated = predetermined || scenarioFramework.evaluateVictory(game)
+    if (evaluated) { game.result = evaluated.result; game.victory = evaluated.message || (evaluated.result === "draw" ? "平局" : game.factions[game[evaluated.result + "Role"]] + "获胜") }
+    else {
+        game.result = score.scores.player1 === score.scores.player2 ? "draw" : score.scores.player1 > score.scores.player2 ? "player1" : "player2"
+        game.victory = game.result === "draw" ? "平局" : (game.result === "player1" ? game.factions[game.player1Role] : game.factions[game.player2Role]) + "获胜"
+    }
+    game.log.push(`最终比分：${game.factions[game.player1Role]} ${score.scores.player1} : ${score.scores.player2} ${game.factions[game.player2Role]}。`)
+    game.log.push(game.victory + "。")
+    setPhase(game, "game_over"); game.active = "None"; game.currentAircraftId = null
+    game.pendingFlightPlan = null; game.pendingSelections = null
+    return game
+}
+function checkImmediateScenarioVictory(game) {
+    if (!game.scenarioConfig?.victory?.timing?.includes("immediate")) return false
+    const result = scenarioFramework.evaluateVictory(game, { includeFallback: false })
+    if (!result) return false
+    finishScenario(game, result); return true
+}
+function endTurn(game) {
+    setPhase(game, "end_turn"); game.log.push(`回合 ${game.turn} 结束。`)
+    game.initiativeOrder = []; game.stateSelectionQueue = []; game.movementQueue = []
+    game.currentAircraftId = null; game.pendingFlightPlan = null; game.pendingSelections = null
+    if (checkScenarioEnd(game)) { finishScenario(game); return }
+    game.turn++; beginTurn(game)
+}
+// 逻辑坐标 -> 纸面格号。越界（飞出地图）返回 null 而不是抛错。
+function paperHexOf(position) {
+    if (!position) return null
+    try { return geometry.logicalToPaperHex(position).code } catch (error) { return null }
+}
+function allPaperHexes() {
+    const result = []
+    for (let column = 1; column <= data.map_spec.columns; column++)
+        for (let row = 1; row <= data.map_spec.rows_per_map; row++)
+            result.push(geometry.formatPaperHex(column, row))
+    return result
+}
+const MAP_A_HEXES = allPaperHexes()
+function deploymentHexes(game, unit) {
+    if (game.scenarioConfig?.forces) return scenarioFramework.deploymentHexes(game, unit)
+    return [...MAP_A_HEXES]
+}
+function beginDeploymentUnit(game) {
+    while (game.deploymentQueue.length && byId(game, game.deploymentQueue[0]).deployed) game.deploymentQueue.shift()
+    if (!game.deploymentQueue.length) {
+        game.currentAircraftId = null; game.active = null
+        const resume = game.deploymentReturnPhase; game.deploymentReturnPhase = null
+        if (resume === "begin_turn" || game.scenarioConfig) beginTurn(game)
+        return
+    }
+    const unit = byId(game, game.deploymentQueue[0])
+    game.currentAircraftId = unit.id; game.active = unit.owner; game.pendingDeploymentHex = null
+    setPhase(game, "deploy_hex")
+}
+function newScenarioSetup(seed, scenario, options) {
+    const config = scenarioData.getScenario(scenario)
+    if (!config) throw new RangeError("Unknown formal scenario: " + scenario)
+    const game = { seed: Number.isFinite(seed) ? seed : 0, scenario: config.name,
+        scenarioId: config.id, scenarioConfig: clone(config), options: copy_options(options),
+        log: [], undo: [], rollback: [], rollback_state: [], state: "deploy_hex", phase: "deploy_hex",
+        active: null, result: null, victory: null, flags: {}, turn: 1, roles: [...ROLES],
+        player1Role: config.roles.player1, player2Role: config.roles.player2,
+        factions: { [config.roles.player1]: config.sides.player1.faction, [config.roles.player2]: config.sides.player2.faction },
+        turnLimit: config.turnLimit, mapCount: config.maps.length, boundaryRule: config.boundaryRules.default,
+        aircraft: [], initiativeOrder: [], stateSelectionQueue: [], movementQueue: [],
+        deploymentQueue: [], deploymentReturnPhase: "begin_turn", currentAircraftId: null, pendingDeploymentHex: null,
+        pendingFlightPlan: null, pendingSelections: null, pendingAttack: null, optionalRadarRules: options?.optionalRadarRules === true,
+        rhGuidance: [], rhHistory: [], nextRhGuidanceId: 1, rhResolutionQueue: [], rhLaunchQueue: [],
+        radarLocks: [], radarLockHistory: [], nextRadarLockId: 1,
+        scores: { player1: 0, player2: 0 }, scoreBreakdown: [] }
+    const roster = scenarioFramework.buildRoster(config, range => random(range, game), makeUnit)
+    game.aircraft = roster.units; game.deploymentQueue = game.aircraft.filter(unit => unit.entryTurn <= 1).map(unit => unit.id)
+    for (const entry of roster.altitudeLog) {
+        const unit = byId(game, entry.aircraftId)
+        game.log.push(`${game.factions[unit.owner]} ${unit.name.zh} #${unit.id}初始高度：${entry.altitude}。`)
+    }
+    beginDeploymentUnit(game); return game
+}
+function newKoreaSetup(seed, options) { return newScenarioSetup(seed, KOREA_SCENARIO_ID, options) }
+function newSetup(seed, scenario, options) {
+    if (scenarioData.getScenario(scenario)) return newScenarioSetup(seed, scenario, options)
+    const game = { seed: Number.isFinite(seed) ? seed : 0,
+        scenario: scenario === DEVELOPMENT_SCENARIO ? scenario : DEVELOPMENT_SCENARIO,
+        options: copy_options(options), log: [], undo: [], rollback: [], rollback_state: [],
+        state: "determine_order", phase: "determine_order", active: null,
+        result: null, victory: null, flags: {}, turn: 1, roles: [...ROLES],
+        mapCount: 3, boundaryRule: "forbidden",
+        aircraft: [makeUnit(0, "Blue", "f-86", "1510", 10, 3), makeUnit(1, "Red", "su-27", "1517", 12, 0)],
+        initiativeOrder: [], stateSelectionQueue: [], movementQueue: [],
+        currentAircraftId: null, pendingFlightPlan: null, pendingSelections: null, pendingAttack: null,
+        optionalRadarRules: options?.optionalRadarRules === true, rhGuidance: [], rhHistory: [], nextRhGuidanceId: 1,
+        rhResolutionQueue: [], rhLaunchQueue: [], radarLocks: [], radarLockHistory: [], nextRadarLockId: 1 }
+    beginTurn(game); return game
+}
+function add(actions, name, values) {
+    if (Array.isArray(values)) { if (values.length) actions[name] = [...new Set(values)] }
+    else actions[name] = 1
+}
+function legalActions(game, player) {
+    if (player !== game.active || !ROLES.includes(player) || game.currentAircraftId === null) return null
+    const unit = byId(game, game.currentAircraftId); if (unit.owner !== player) return null
+    const actions = {}
+    if (game.phase === "deploy_hex") add(actions, "deploy_hex", deploymentHexes(game, unit))
+    else if (game.phase === "deploy_altitude") add(actions, "deploy_altitude", unit.initialAltitudeOptions || [])
+    else if (game.phase === "deploy_heading") add(actions, "deploy_heading", [1, 2, 3, 4, 5, 6])
+    else if (game.phase === "choose_flight_state") add(actions, "flight_state", legalStates(game, unit))
+    else if (game.phase === "move_aircraft" && game.pendingSelections) {
+        const p = game.pendingSelections
+        if (p.movement === null) add(actions, "movement_value", p.options.movement)
+        else if (p.altitude === null) add(actions, "altitude_change", p.options.altitude)
+        else if (p.turns === null) add(actions, "turn_value", p.options.turns)
+    } else if (game.phase === "move_aircraft" && game.pendingFlightPlan) {
+        const result = flight.getLegalFlightActions(game.pendingFlightPlan, { boundaryRule: game.boundaryRule, mapCount: game.mapCount })
+        for (const a of result.actions) add(actions, a.type === "finish" ? "finish_move" : a.type)
+        if (result.actions.some(a => a.type === "finish")) {
+            const ready = { ...game.pendingFlightPlan, completed: true }
+            for (const maneuver of special.getEligibleSpecialManeuvers(unit, ready)) {
+                if (maneuver === "immelmann") add(actions, "finish_with_immelmann")
+                if (maneuver === "split_s") add(actions, "finish_with_split_s")
+            }
+        }
+    } else if (game.phase === "post_move_attack") {
+        add(actions, "attack_weapon", getAvailableAttackWeapons(game, unit.id))
+        add(actions, "skip_attack")
+    } else if (game.phase === "choose_attack_target" && game.pendingAttack) {
+        const targets = game.pendingAttack.weapon === "gun" ? gun.getLegalGunTargets(game, unit.id) : hs.getLegalHsTargets(game, unit.id)
+        add(actions, "attack_target", targets); add(actions, "skip_attack")
+    } else if (game.phase === "rh_resolution") {
+        add(actions, "resolve_rh"); add(actions, "abort_rh_guidance")
+    } else if (game.phase === "rh_launch") {
+        add(actions, "rh_target", rh.getLegalRhTargets(game, unit.id))
+        if (game.optionalRadarRules) add(actions, "radar_target", radar.getLegalRadarTargets(game, unit.id))
+        if (game.optionalRadarRules && radar.getRadarLockByLocker(game, unit.id)) add(actions, "clear_radar_lock")
+        add(actions, "skip_rh_launch")
+    }
+    if (rh.canAbortRhGuidance(game, player, unit.id)) add(actions, "abort_rh_guidance")
+    return Object.keys(actions).length ? actions : null
+}
+// 平台的快照（game_snap）把 log 换成"当时的条数"以省空间，
+// 而快照预览 on_snap 会拿这份状态直接调 view —— 那时 game.log 是个数字。
+// 直接 [...game.log] 会抛 "game.log is not iterable"，整个快照面板打不开。
+function gameLogOf(game) {
+    return Array.isArray(game.log) ? [...game.log] : []
+}
+
+// 规则 6.0 的飞机性能卡：某个飞行状态下这一格的「移动力 / 高度变化 / 回旋次数」。
+// 操作面板要能直接标注"点这个操作会得到什么"，所以必须下发给前端。
+function profileOfUnit(unit) {
+    if (!unit || !unit.flightStateId)
+        return null
+    try {
+        const cell = flight.getFlightProfile(unit.aircraftTypeId, unit.flightStateId)
+        return { movement: cell.movementOptions, altitudeChange: cell.altitudeChangeOptions,
+            turns: cell.turnOptions, turnDirection: cell.turnDirection }
+    } catch (error) {
+        return null
+    }
+}
+
+// 当前行动飞机的完整 5x5 性能矩阵，供选飞行状态时逐格标注结果。
+function performanceOfCurrent(game) {
+    const current = game.aircraft.find(unit => unit.id === game.currentAircraftId)
+    if (!current)
+        return null
+    const matrix = {}
+    for (const row of flightState.ROWS) {
+        for (const column of flightState.COLUMNS) {
+            const id = flightState.getFlightState(row, column)
+            try {
+                const cell = flight.getFlightProfile(current.aircraftTypeId, id)
+                matrix[id] = { movement: cell.movementOptions, altitudeChange: cell.altitudeChangeOptions,
+                    turns: cell.turnOptions, turnDirection: cell.turnDirection }
+            } catch (error) { /* 该机型在这一格没有数据 */ }
+        }
+    }
+    return { aircraftId: current.id, aircraftTypeId: current.aircraftTypeId,
+        name: current.name, flightStateId: current.flightStateId,
+        selectedFlightStateId: current.selectedFlightStateId || null,
+        current: profileOfUnit(current), matrix }
+}
+
+// 目标选择阶段的候选目标明细。
+//
+// view.actions 里 attack_target / rh_target / radar_target 的值只是一串飞机编号，
+// 前端拿不到射程、方位、判定值 —— 玩家看不出该打谁。
+// 这里把规则算好的几何量一并下发，前端直接渲染成目标卡片。
+function attackTargetsOf(game) {
+    const phase = game.phase
+    if (!["choose_attack_target", "rh_launch"].includes(phase))
+        return null
+    const current = game.aircraft.find(unit => unit.id === game.currentAircraftId)
+    if (!current)
+        return null
+    const actions = legalActions(game, game.active) || {}
+    const kind = phase === "choose_attack_target"
+        ? (game.pendingAttack && game.pendingAttack.weapon === "gun" ? "gun" : "hs")
+        : "rh"
+    const ids = phase === "choose_attack_target" ? actions.attack_target
+        : (actions.rh_target || actions.radar_target)
+    if (!Array.isArray(ids))
+        return null
+
+    const list = []
+    for (const id of ids) {
+        const target = byId(game, id)
+        if (!target)
+            continue
+        const entry = { id, owner: target.owner, aircraftTypeId: target.aircraftTypeId,
+            name: target.name, altitude: target.altitude, heading: target.heading,
+            position: target.position, status: target.status, damageState: target.damageState,
+            hex: paperHexOf(target.position) }
+        try {
+            if (kind === "gun") {
+                const g = gun.getGunAttackGeometry(game, current.id, id)
+                const check = gun.validateGunAttack(game, current.id, id)
+                if (g) { entry.range = g.range; entry.altitudeDifference = g.altitudeDifference
+                    entry.aspect = g.aspect
+                    entry.threshold = g.threshold !== undefined ? g.threshold : (check && check.threshold) } 
+            } else if (kind === "hs") {
+                const g = hs.getHsAttackGeometry(game, current.id, id)
+                const check = hs.validateHsAttack(game, current.id, id)
+                if (g) { entry.range = g.range; entry.altitudeDifference = g.altitudeDifference
+                    entry.aspect = g.attackerAspectFromTarget
+                    entry.threshold = check && check.threshold }
+            } else {
+                const check = rh.validateRhLaunch(game, current.id, id)
+                const g = geometry.hexDistance(current.position, target.position)
+                entry.range = g
+                entry.altitudeDifference = Math.abs(current.altitude - target.altitude)
+                entry.threshold = check && check.threshold
+                entry.locked = !!(check && check.guidance)
+            }
+        } catch (error) { /* 几何算不出来就不带这些字段 */ }
+        list.push(entry)
+    }
+    return { kind, attackerId: current.id, targets: list }
+}
+
+function newView(game, player, isReplay) {
+    void isReplay
+    const actions = legalActions(game, player)
+    let prompt = player === game.active ? "执行当前阶段。" : `等待 ${game.active || "系统"} 行动。`
+    if (player === game.active && game.phase === "deploy_hex") prompt = "选择当前飞机的部署格。"
+    if (player === game.active && game.phase === "deploy_altitude") prompt = "选择当前飞机的初始高度。"
+    if (player === game.active && game.phase === "deploy_heading") prompt = "选择纸面航向1–6。"
+    if (player === game.active && game.phase === "choose_flight_state") prompt = "选择飞行状态。"
+    if (player === game.active && game.pendingSelections)
+        prompt = actions?.movement_value ? "选择移动力。" : actions?.altitude_change ? "选择高度变化。" : "选择转向次数。"
+    if (player === game.active && game.pendingFlightPlan) prompt = actions ? "逐步执行移动。" : "没有合法行动；等待规则裁定。"
+    if (player === game.active && game.phase === "post_move_attack") prompt = "选择攻击武器或放弃攻击。"
+    if (player === game.active && game.phase === "choose_attack_target") prompt = "选择合法攻击目标或放弃攻击。"
+    if (player === game.active && game.phase === "rh_resolution") prompt = "判定或中止当前RH导引。"
+    if (player === game.active && game.phase === "rh_launch") prompt = "选择RH目标或放弃发射。"
+    const aircraft = game.aircraft.map(unit => clone({ id: unit.id, owner: unit.owner,
+        aircraftTypeId: unit.aircraftTypeId, name: unit.name, position: unit.position,
+        altitude: unit.altitude, heading: unit.heading, flightStateId: unit.flightStateId,
+        selectedFlightStateId: unit.selectedFlightStateId, damageState: unit.damageState,
+        exited: unit.exited, crashed: unit.crashed, status: unit.status, deployed: unit.deployed !== false,
+        gunClass: unit.gunClass, gunAmmo: unit.gunAmmo, radarValue: unit.radarValue, ammo: unit.ammo, weapons: unit.weapons,
+        attackUsedThisTurn: unit.attackUsedThisTurn, attackTypeUsed: unit.attackTypeUsed,
+        // 高度表要标出"这架本回合已经动过了"（规则 8.0 的行动顺序推进）
+        actedThisTurn: unit.actedThisTurn === true,
+        trails: unit.trails || [],
+        profile: profileOfUnit(unit) }))
+    const movement = game.pendingFlightPlan ? clone({ aircraftId: game.pendingFlightPlan.aircraftId,
+        flightStateId: game.pendingFlightPlan.flightStateId,
+        movementAllowance: game.pendingFlightPlan.movementAllowance,
+        movementRemaining: game.pendingFlightPlan.movementRemaining,
+        altitudeChange: game.pendingFlightPlan.altitudeChange,
+        turnAllowance: game.pendingFlightPlan.turnAllowance, turnsRemaining: game.pendingFlightPlan.turnsRemaining,
+        turnDirection: game.pendingFlightPlan.turnDirection, position: game.pendingFlightPlan.position,
+        // 移动进行中的高度：高度表要用它实时更新标记位置
+        altitude: game.pendingFlightPlan.altitude,
+        heading: game.pendingFlightPlan.heading, exited: game.pendingFlightPlan.exited,
+        completed: game.pendingFlightPlan.completed, turnStartFlightStateId: game.pendingFlightPlan.turnStartFlightStateId,
+        selectedFlightStateId: game.pendingFlightPlan.selectedFlightStateId,
+        specialManeuver: game.pendingFlightPlan.specialManeuver,
+        specialManeuverCompleted: game.pendingFlightPlan.specialManeuverCompleted,
+        lastEntryDirection: game.pendingFlightPlan.lastEntryDirection }) : null
+    const status = game.pendingFlightPlan && flight.getLegalFlightActions(game.pendingFlightPlan,
+        { boundaryRule: game.boundaryRule, mapCount: game.mapCount }).status
+    return { state: game.state, phase: game.phase, active: game.active, prompt,
+        log: gameLogOf(game), actions, turn: game.turn, currentAircraftId: game.currentAircraftId,
+        initiativeOrder: [...game.initiativeOrder], aircraft, movement,
+        factions: clone(game.factions || {}), player1Role: game.player1Role || ROLES[0], player2Role: game.player2Role || ROLES[1],
+        turnLimit: game.turnLimit || null, scores: clone(game.scores || { player1: 0, player2: 0 }),
+        mapLayout: clone(game.scenarioConfig?.maps || Array.from({ length: game.mapCount || 1 }, (_, index) => ({
+            id: String.fromCharCode(65 + index), mapIndex: index
+        }))),
+        breakdown: clone(game.scoreBreakdown || []), optionalRadarRules: game.optionalRadarRules === true,
+        rhGuidance: clone(game.rhGuidance || []), rhCurrentAircraftId: ["rh_resolution", "rh_launch"].includes(game.phase) ? game.currentAircraftId : null,
+        radarLocks: clone(game.radarLocks || []),
+          performance: performanceOfCurrent(game),
+          attackTargets: attackTargetsOf(game),
+        // 选纸面航向时，前端要拿这个格号算出周围 6 个邻格来做点击选择
+        pendingDeploymentHex: game.pendingDeploymentHex || null,
+        // 部署格所在的图号。规则 12.x 的部署是"某架飞机在某一张图上"，
+        // 图号来自 unit.deploymentRule.mapIndex，不是从格号推出来的。
+        pendingDeploymentMapIndex: (function () {
+            const unit = game.aircraft.find(a => a.id === game.currentAircraftId)
+            return unit && unit.deploymentRule && Number.isInteger(unit.deploymentRule.mapIndex)
+                ? unit.deploymentRule.mapIndex : 0
+        })(),
+        blocked: status === "no_legal_actions", result: game.result, victory: game.victory }
+}
+function normalize(arg) { return typeof arg === "string" && /^-?\d+$/.test(arg) ? Number(arg) : arg }
+function offered(actions, verb, arg) {
+    if (!actions || !(verb in actions)) throw new RangeError("Action is not legal in this phase: " + verb)
+    const values = actions[verb]
+    if (Array.isArray(values) && !values.includes(arg)) throw new RangeError("Action argument was not offered")
+    if (values === 1 && arg !== null && arg !== undefined) throw new RangeError("Action takes no argument")
+}
+function newAction(game, player, verb, arg) {
+    if (!game || typeof game !== "object") throw new TypeError("Game state is required")
+    if (!ROLES.includes(player)) throw new RangeError("Unknown player: " + player)
+    if (player !== game.active) throw new RangeError("It is not this player's turn")
+    if (verb !== "deploy_hex") arg = normalize(arg)
+    offered(legalActions(game, player), verb, arg)
+    const unit = byId(game, game.currentAircraftId)
+    if (unit.owner !== player) throw new RangeError("Current aircraft belongs to another player")
+    if (verb === "abort_rh_guidance") {
+        const stopped = rh.abortRhGuidance(game, unit.id)
+        if (!stopped.valid) throw new RangeError("Cannot abort RH guidance")
+        archiveGuidance(game, stopped.guidance); game.log.push(`${unit.owner} #${unit.id} 主动中止RH导引。`)
+        if (game.phase === "rh_resolution") { game.rhResolutionQueue.shift(); advanceRhResolutionQueue(game) }
+        return game
+    } else if (game.phase === "rh_resolution") {
+        resolveRhGuidance(game, rh.getActiveGuidanceByLauncher(game, unit.id).id)
+        if (checkImmediateScenarioVictory(game)) return game
+        game.rhResolutionQueue.shift(); advanceRhResolutionQueue(game); return game
+    } else if (game.phase === "rh_launch") {
+        if (verb === "radar_target") {
+            const result = attemptRadarLock(game, unit.id, arg)
+            if (result.result === "failed") { game.rhLaunchQueue.shift(); advanceRhLaunchQueue(game) }
+            return game
+        }
+        if (verb === "clear_radar_lock") { clearRadarLock(game, unit.id); return game }
+        if (verb === "rh_target") fireRh(game, unit.id, arg)
+        game.rhLaunchQueue.shift(); advanceRhLaunchQueue(game); return game
+    } else if (verb === "deploy_hex") {
+        game.pendingDeploymentHex = arg; setPhase(game, unit.initialAltitudeOptions ? "deploy_altitude" : "deploy_heading")
+    } else if (verb === "deploy_altitude") {
+        unit.altitude = arg; setPhase(game, "deploy_heading")
+    } else if (verb === "deploy_heading") {
+        if (!game.pendingDeploymentHex) throw new RangeError("Deployment hex must be selected first")
+        unit.position = geometry.paperHexToLogical(unit.deploymentRule?.mapIndex || 0, game.pendingDeploymentHex)
+        unit.heading = geometry.paperHeadingToInternal(arg); unit.deployed = true
+        game.log.push(`${game.factions[unit.owner]} ${unit.name.zh} #${unit.id}部署于${game.pendingDeploymentHex}，航向${arg}。`)
+        game.deploymentQueue.shift(); game.pendingDeploymentHex = null; beginDeploymentUnit(game)
+    } else if (verb === "flight_state") {
+        unit.selectedFlightStateId = arg; game.log.push(`${player} #${unit.id} 选择 ${arg}。`)
+        game.stateSelectionQueue.shift(); game.currentAircraftId = null; game.active = null; beginSelection(game)
+    } else if (["movement_value", "altitude_change", "turn_value"].includes(verb)) {
+        const key = verb === "movement_value" ? "movement" : verb === "altitude_change" ? "altitude" : "turns"
+        game.pendingSelections[key] = arg; autoFill(game.pendingSelections); makePlanIfReady(game)
+    } else if (game.phase === "post_move_attack") {
+        if (verb === "skip_attack") finishGunWindow(game, unit)
+        else { game.pendingAttack = { weapon: arg }; setPhase(game, "choose_attack_target") }
+    } else if (game.phase === "choose_attack_target") {
+        if (verb === "skip_attack") { finishGunWindow(game, unit); return game }
+        if (game.pendingAttack.weapon === "gun") fireGun(game, unit.id, arg)
+        else if (game.pendingAttack.weapon === "hs") fireHs(game, unit.id, arg)
+        else throw new RangeError("Unknown attack weapon")
+        if (checkImmediateScenarioVictory(game)) return game
+        finishGunWindow(game, unit)
+    } else {
+        if (verb === "finish_with_immelmann" || verb === "finish_with_split_s") {
+            const maneuver = verb === "finish_with_immelmann" ? "immelmann" : "split_s"
+            game.pendingFlightPlan = special.applyEndOfMoveManeuver(unit, { ...game.pendingFlightPlan, completed: true }, maneuver)
+            game.log.push(`${player} #${unit.id} 完成${maneuver === "immelmann" ? "殷麦曼回旋" : "分裂S"}，航向反转180度。`)
+        } else {
+            const type = verb === "finish_move" ? "finish" : verb
+            game.pendingFlightPlan = flight.applyFlightAction(game.pendingFlightPlan, { type },
+                { boundaryRule: game.boundaryRule, mapCount: game.mapCount })
+            // 逐步动作不单独入日志（只记最终结果），但要记进轨迹供地图画航迹。
+            const trace = game.moveTrace
+            if (trace && trace.aircraftId === unit.id) {
+                if (type === "move_forward" || type === "rudder_roll_left" || type === "rudder_roll_right") {
+                    const step = game.pendingFlightPlan.position
+                    if (step) trace.path.push({ q: step.q, r: step.r })
+                } else if (type === "turn_left" || type === "turn_right") {
+                    trace.turns += 1
+                }
+            }
+        }
+        if (game.pendingFlightPlan.completed) commitPlan(game)
+    }
+    return game
+}
+
+exports.setup = newSetup
+exports.view = newView
+exports.action = newAction
+exports.getLegalGunTargets = gun.getLegalGunTargets
+exports.validateGunAttack = gun.validateGunAttack
+exports.getGunAttackGeometry = gun.getGunAttackGeometry
+exports.classifyGunAspect = gun.classifyGunAspect
+exports.getLegalHsTargets = hs.getLegalHsTargets
+exports.validateHsAttack = hs.validateHsAttack
+exports.getHsAttackGeometry = hs.getHsAttackGeometry
+exports.getActiveGuidanceByLauncher = rh.getActiveGuidanceByLauncher
+exports.isAircraftGuiding = rh.isAircraftGuiding
+exports.getLegalRhTargets = rh.getLegalRhTargets
+exports.validateRhLaunch = rh.validateRhLaunch
+exports.createRhGuidance = rh.createRhGuidance
+exports.canAbortRhGuidance = rh.canAbortRhGuidance
+exports.abortRhGuidance = rh.abortRhGuidance
+exports.validateRhResolution = rh.validateRhResolution
+exports.resolveRhRoll = rh.resolveRhRoll
+exports.getRadarLockByLocker = radar.getRadarLockByLocker
+exports.hasOwnRadarLock = radar.hasOwnRadarLock
+exports.calculateModifiedRadarValue = radar.calculateModifiedRadarValue
+exports.validateRadarLockAttempt = radar.validateRadarLockAttempt
+exports.getLegalRadarTargets = radar.getLegalRadarTargets
+exports.resolveRadarRoll = radar.resolveRadarRoll
+exports.cleanupRadarLocks = cleanupRadarLocks
+exports.SPECIAL_MANEUVERS = special.SPECIAL_MANEUVERS
+exports.getEligibleSpecialManeuvers = special.getEligibleSpecialManeuvers
+exports.canPerformImmelmann = special.canPerformImmelmann
+exports.canPerformSplitS = special.canPerformSplitS
+exports.canUseRudderRoll = special.canUseRudderRoll
+exports.getRudderRollDestination = special.getRudderRollDestination
+exports.applyEndOfMoveManeuver = special.applyEndOfMoveManeuver
+exports.calculateScenarioScore = calculateScenarioScore
+exports.checkScenarioEnd = checkScenarioEnd
+exports.finishScenario = finishScenario
+exports.evaluateScenarioVictory = scenarioFramework.evaluateVictory
+exports.checkImmediateScenarioVictory = checkImmediateScenarioVictory
+exports._test = Object.freeze({ PHASES, determineInitiativeOrder, legalStates, fireGun, fireHs, fireRh, resolveRhGuidance, attemptRadarLock, clearRadarLock,
+    beginRhResolutionPhase, advanceRhResolutionQueue, beginRhLaunchPhase, advanceRhLaunchQueue, cancelRhGuidance, clear_undo, getAvailableAttackWeapons,
+    deploymentHexes, beginDeploymentUnit, newScenarioSetup, KOREA_SCENARIO_ID, PAKISTAN_SCENARIO_ID, LINEBACKER_SCENARIO_ID, DEVELOPMENT_SCENARIO })

@@ -1,0 +1,127 @@
+"use strict"
+
+const cards = require("../data/aircraft-cards.js")
+const { altitude: limits } = require("../data.js")
+const geometry = require("./map-geometry.js")
+const { resolveBoundaryStep } = require("./boundary.js")
+const states = require("./flight-state.js")
+const special = require("./special-maneuvers.js")
+const copy = value => JSON.parse(JSON.stringify(value))
+function requireValue(condition, message) { if (!condition) throw new RangeError(message) }
+function getFlightProfile(type, state) {
+    const card = cards.find(c => c.id === type)
+    requireValue(card, "Unknown aircraftTypeId: " + type)
+    const { row, column } = states.getFlightStatePosition(state)
+    const cell = card.flightTable?.[row]?.[column]
+    requireValue(cell, "Missing flight profile: " + type + "/" + state)
+    for (const field of ["movement", "altitudeChange", "turns"])
+        requireValue(Array.isArray(cell[field]) && cell[field].every(Number.isSafeInteger), "Invalid flight field: " + field)
+    requireValue(cell.movement.length && cell.movement.every(x => x >= 0) && cell.turns.every(x => x >= 0), "Invalid movement or turns")
+    requireValue(cell.altitudeChange.every(x => row === "level" ? x === 0 : row.includes("climb") ? x > 0 : x < 0), "Altitude/state conflict: " + type + "/" + state)
+    requireValue(column !== "straight" || cell.turns.every(x => x === 0), "Straight profile cannot turn")
+    return { movementOptions: [...cell.movement], altitudeChangeOptions: [...cell.altitudeChange], turnOptions: [...cell.turns], turnDirection: column.includes("left") ? "left" : column.includes("right") ? "right" : "none" }
+}
+function createFlightPlan(a, state, selected, context = {}) {
+    requireValue(a && !a.exited && !a.crashed && !a.completed, "Aircraft cannot act")
+    requireValue(typeof a.aircraftId === "string" || Number.isSafeInteger(a.aircraftId), "Invalid aircraftId")
+    geometry.neighbor(a.position, a.heading)
+    requireValue(Number.isSafeInteger(a.altitude) && a.altitude >= limits.min && a.altitude <= limits.max, "Invalid altitude")
+    requireValue(a.flightStateId, "Current flightStateId required")
+    requireValue(states.canTransitionFlightState(a.flightStateId, state, a, a.damageState), "Illegal flight state transition")
+    const p = getFlightProfile(a.aircraftTypeId, state)
+    requireValue(selected && p.movementOptions.includes(selected.movementAllowance), "Invalid movementAllowance")
+    requireValue(p.altitudeChangeOptions.includes(selected.altitudeChange), "Invalid or missing altitudeChange option")
+    requireValue(p.turnOptions.length ? p.turnOptions.includes(selected.turnAllowance) : selected.turnAllowance === 0, "Invalid turnAllowance")
+    const altitude = a.altitude + selected.altitudeChange
+    requireValue(altitude >= limits.min && altitude <= limits.max, "Altitude outside supported range; ruling required")
+    requireValue(context.requireAllTurns === undefined || typeof context.requireAllTurns === "boolean", "Invalid requireAllTurns")
+    return { aircraftId: a.aircraftId, aircraftTypeId: a.aircraftTypeId, flightStateId: state,
+        movementAllowance: selected.movementAllowance, movementRemaining: selected.movementAllowance,
+        altitudeChange: selected.altitudeChange, initialAltitude: a.altitude, altitude,
+        turnAllowance: selected.turnAllowance, turnsRemaining: selected.turnAllowance, turnDirection: p.turnDirection,
+        requireAllTurns: context.requireAllTurns === true, position: copy(a.position), heading: a.heading,
+        turnStartFlightStateId: a.flightStateId, selectedFlightStateId: state,
+        damageState: a.damageState || "normal",
+        specialManeuver: null, specialManeuverEligible: [], specialManeuverCompleted: false, usedRudderRoll: false,
+        lastEntryDirection: Number.isInteger(a.lastEntryDirection) ? a.lastEntryDirection : Number.isInteger(a.lastEntryHeading) ? a.lastEntryHeading : null,
+        lastEntryHeading: Number.isInteger(a.lastEntryDirection) ? a.lastEntryDirection : Number.isInteger(a.lastEntryHeading) ? a.lastEntryHeading : null,
+        lastAction: null, hasMovedSinceLastTurn: true, turnedHexes: [], visitedSteps: [], exited: false, exitEvent: null, crashed: false, completed: false }
+}
+function key(position) { return position.q + "," + position.r }
+function validateFlightPlan(plan) {
+    try {
+        const p = getFlightProfile(plan.aircraftTypeId, plan.flightStateId)
+        geometry.neighbor(plan.position, plan.heading)
+        requireValue(p.movementOptions.includes(plan.movementAllowance) && p.altitudeChangeOptions.includes(plan.altitudeChange), "Invalid selected values")
+        requireValue((p.turnOptions.length ? p.turnOptions : [0]).includes(plan.turnAllowance), "Invalid turn allowance")
+        for (const [remaining, allowance] of [[plan.movementRemaining, plan.movementAllowance], [plan.turnsRemaining, plan.turnAllowance]])
+            requireValue(Number.isSafeInteger(remaining) && remaining >= 0 && remaining <= allowance, "Invalid remaining allowance")
+        requireValue(plan.turnDirection === p.turnDirection && plan.altitude === plan.initialAltitude + plan.altitudeChange && plan.altitude >= limits.min && plan.altitude <= limits.max, "Invalid direction or altitude")
+        requireValue(Array.isArray(plan.visitedSteps) && Array.isArray(plan.turnedHexes), "Invalid history")
+        requireValue(plan.lastEntryHeading === null || (Number.isInteger(plan.lastEntryHeading) && plan.lastEntryHeading >= 0 && plan.lastEntryHeading <= 5), "Invalid lastEntryHeading")
+        requireValue(plan.lastEntryDirection === null || (Number.isInteger(plan.lastEntryDirection) && plan.lastEntryDirection >= 0 && plan.lastEntryDirection <= 5), "Invalid lastEntryDirection")
+        for (const name of ["exited", "crashed", "completed", "hasMovedSinceLastTurn", "requireAllTurns"])
+            requireValue(typeof plan[name] === "boolean", "Invalid flag: " + name)
+        requireValue(!plan.exited || plan.completed, "Exited plan must be completed")
+        requireValue(plan.visitedSteps.filter(x => ["move_forward", "rudder_roll_left", "rudder_roll_right"].includes(x.type)).length === plan.movementAllowance - plan.movementRemaining, "Movement/history mismatch")
+        requireValue(plan.visitedSteps.filter(x => x.type === "turn_left" || x.type === "turn_right").length === plan.turnAllowance - plan.turnsRemaining, "Turn/history mismatch")
+        return { valid: true, errors: [] }
+    } catch (error) { return { valid: false, errors: [error.message] } }
+}
+function canFinishFlightPlan(plan) {
+    if (!validateFlightPlan(plan).valid || plan.crashed) return false
+    if (plan.exited) return true
+    const used = plan.movementAllowance - plan.movementRemaining
+    return getFlightProfile(plan.aircraftTypeId, plan.flightStateId).movementOptions.includes(used) && (!plan.requireAllTurns || plan.turnsRemaining === 0)
+}
+function boundary(plan, context) {
+    return resolveBoundaryStep(copy(plan.position), plan.heading, context.boundaryRule ?? "forbidden", { ...context, aircraftId: plan.aircraftId, aircraftTypeId: plan.aircraftTypeId })
+}
+function boundaryDirection(plan, direction, context) {
+    return resolveBoundaryStep(copy(plan.position), direction, context.boundaryRule ?? "forbidden", { ...context, aircraftId: plan.aircraftId, aircraftTypeId: plan.aircraftTypeId })
+}
+function getLegalFlightActions(plan, context = {}) {
+    const validation = validateFlightPlan(plan)
+    if (!validation.valid) return { status: "invalid", actions: [], reason: validation.errors.join("; ") }
+    if (plan.completed || plan.exited || plan.crashed) return { status: plan.crashed ? "crashed" : "completed", actions: [], reason: null }
+    const actions = []
+    if (plan.movementRemaining > 0 && boundary(plan, context).allowed) actions.push({ type: "move_forward" })
+    if (plan.movementRemaining > 0 && special.canUseRudderRoll({ status: "normal", damageState: plan.damageState || "normal" }, plan)) {
+        if (boundaryDirection(plan, geometry.turnLeft(plan.heading), context).allowed) actions.push({ type: "rudder_roll_left" })
+        if (boundaryDirection(plan, geometry.turnRight(plan.heading), context).allowed) actions.push({ type: "rudder_roll_right" })
+    }
+    if (plan.turnDirection !== "none" && plan.turnsRemaining > 0 && plan.hasMovedSinceLastTurn && !plan.turnedHexes.includes(key(plan.position)))
+        actions.push({ type: "turn_" + plan.turnDirection })
+    if (canFinishFlightPlan(plan)) actions.push({ type: "finish" })
+    return { status: actions.length ? "active" : "no_legal_actions", actions, reason: actions.length ? null : plan.movementRemaining > 0 && !boundary(plan, context).allowed ? "boundary_forbidden" : "allowances_unsatisfied" }
+}
+function applyFlightAction(plan, action, context = {}) {
+    requireValue(action && getLegalFlightActions(plan, context).actions.some(a => a.type === action.type), "Illegal flight action: " + action?.type)
+    const next = copy(plan)
+    if (action.type === "move_forward" || action.type === "rudder_roll_left" || action.type === "rudder_roll_right") {
+        const direction = action.type === "move_forward" ? plan.heading : action.type === "rudder_roll_left" ? geometry.turnLeft(plan.heading) : geometry.turnRight(plan.heading)
+        const step = boundaryDirection(plan, direction, context)
+        next.lastEntryDirection = direction
+        next.lastEntryHeading = direction
+        next.position = step.position
+        next.movementRemaining--
+        next.hasMovedSinceLastTurn = true
+        next.exited = step.exited
+        next.completed = step.exited
+        if (step.exited) next.exitEvent = { from: copy(plan.position), to: copy(step.position), heading: direction }
+        if (action.type !== "move_forward") { next.usedRudderRoll = true; next.specialManeuver = "rudder_roll" }
+    } else if (action.type === "finish") {
+        next.completed = true
+        if (next.usedRudderRoll) { next.flightStateId = "level_straight"; next.selectedFlightStateId = "level_straight"; next.specialManeuverCompleted = true }
+    }
+    else {
+        next.heading = action.type === "turn_left" ? geometry.turnLeft(plan.heading) : geometry.turnRight(plan.heading)
+        next.turnsRemaining--
+        next.hasMovedSinceLastTurn = false
+        next.turnedHexes.push(key(plan.position))
+    }
+    next.lastAction = action.type
+    next.visitedSteps.push({ type: action.type, position: copy(next.position), heading: next.heading, altitude: next.altitude })
+    return next
+}
+module.exports = { getFlightProfile, createFlightPlan, getLegalFlightActions, applyFlightAction, validateFlightPlan, canFinishFlightPlan }
